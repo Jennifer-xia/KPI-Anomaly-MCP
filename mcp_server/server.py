@@ -1,0 +1,461 @@
+from __future__ import annotations
+
+import inspect
+from importlib import import_module
+from typing import Any, Callable, Dict, List, Optional
+
+from mcp.server.fastmcp import FastMCP
+from pydantic import BaseModel, Field
+
+from mcp_server.schemas.classification import AnomalyClassificationResult
+
+mcp = FastMCP("mcp-anomaly-server")
+
+# ============================================================
+# EXPERT FIX: Strong Typing Schema Definitions for Univariate Tools
+# ============================================================
+
+class BasicFeaturesConfig(BaseModel):
+    target_dimensions: Optional[List[int]] = Field(
+        default=None,
+        description="Specific dimension indices to drill down into. If not provided, returns a global macro summary."
+    )
+
+class ZScoreConfig(BaseModel):
+    threshold: float = Field(
+        default=99.7,
+        ge=99.7,
+        le=99.7,
+        description="Empirical Quantile Percentage. Strictly locked to 99.7 to prevent P-Hacking hallucination."
+    )
+    min_continuous_points: int = Field(
+        default=3,
+        ge=3,
+        le=3,
+        description="HARD RULE: Minimum consecutive points required is strictly locked to 3 to prevent noise reporting. Do not attempt to change this."
+    )
+
+class MeanShiftConfig(BaseModel):
+    threshold: float = Field(
+        default=3.0,
+        ge=3.0,
+        le=3.0,
+        description="Threshold for the drift Z-score. Strictly locked to 3.0."
+    )
+    min_shift_delta: float = Field(
+        default=0.05,
+        ge=0.0,
+        description="Minimum absolute difference between head and tail means to be considered a shift."
+    )
+    min_continuous_points: int = Field(
+        default=3,
+        ge=3,
+        le=3,
+        description="HARD RULE: Strictly locked to 3."
+    )
+
+class SRConfig(BaseModel):
+    threshold: float = Field(
+        default=3.0,
+        ge=3.0,
+        le=3.0,
+        description="Z-score threshold for Spectral Residual saliency map. Strictly locked to 3.0."
+    )
+    min_continuous_points: int = Field(
+        default=3,
+        ge=3,
+        le=3,
+        description="HARD RULE: Strictly locked to 3."
+    )
+
+class ARConfig(BaseModel):
+    p: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description="Lag order for the AutoRegression model. Default is 3."
+    )
+    threshold: float = Field(
+        default=3.0,
+        ge=3.0,
+        le=3.0,
+        description="Z-score threshold for AR prediction residuals. Strictly locked to 3.0."
+    )
+    min_continuous_points: int = Field(
+        default=3,
+        ge=3,
+        le=3,
+        description="HARD RULE: Strictly locked to 3."
+    )
+
+class ProphetConfig(BaseModel):
+    residual_z_threshold: float = Field(
+        default=3.0,
+        ge=3.0,
+        le=3.0,
+        description="Residual Z-score threshold after Prophet trend fitting. Strictly locked to 3.0."
+    )
+    changepoint_prior_scale: float = Field(
+        default=0.05,
+        ge=0.05,
+        le=0.05,
+        description="Prophet changepoint prior scale. Strictly locked to 0.05 to avoid P-hacking hallucination."
+    )
+    interval_width: float = Field(
+        default=0.80,
+        ge=0.80,
+        le=0.80,
+        description="Prophet prediction interval width. Strictly locked to 0.80."
+    )
+    min_continuous_points: int = Field(
+        default=3,
+        ge=3,
+        le=3,
+        description="HARD RULE: Minimum consecutive residual outlier points is strictly locked to 3."
+    )
+
+
+# ============================================================
+# Dynamic resolver helpers
+# ============================================================
+def _resolve_callable(module_path: str, candidate_names: List[str]) -> Callable[..., Any]:
+    mod = import_module(module_path)
+    for name in candidate_names:
+        fn = getattr(mod, name, None)
+        if callable(fn):
+            return fn
+    raise ImportError(
+        f"Cannot resolve callable from {module_path}. "
+        f"Tried candidates: {candidate_names}"
+    )
+
+
+def _call_adaptively(
+    fn: Callable[..., Any],
+    *,
+    base_kwargs: Optional[Dict[str, Any]] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> Any:
+    base_kwargs = dict(base_kwargs or {})
+    config = dict(config or {})
+
+    sig = inspect.signature(fn)
+    params = sig.parameters
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+    if "config" in params:
+        call_kwargs = dict(base_kwargs)
+        call_kwargs["config"] = config
+        return fn(**call_kwargs)
+
+    call_kwargs = dict(base_kwargs)
+    for k, v in config.items():
+        if accepts_var_kw or k in params:
+            call_kwargs[k] = v
+
+    return fn(**call_kwargs)
+
+
+def _to_dict_result(x: Any) -> Dict[str, Any]:
+    if isinstance(x, dict):
+        return x
+    return {"ok": True, "result": x}
+
+
+# ============================================================
+# Resolve underlying functions
+# ============================================================
+_PRE_RESAMPLE = _resolve_callable(
+    "mcp_server.tools.preprocess.interpolate",
+    ["pre_resample", "interpolate_resample", "resample_interpolate", "resample_by_interpolation"],
+)
+_PRE_SMOOTH = _resolve_callable(
+    "mcp_server.tools.preprocess.smooth",
+    ["pre_smooth", "smooth_series", "smooth_values", "smooth_window"],
+)
+_EXTRACT_FEATURES_BASIC = _resolve_callable(
+    "mcp_server.tools.features.basic",
+    ["extract_basic_features", "extract_features_basic"],
+)
+
+_DETECT_ZSCORE = _resolve_callable(
+    "mcp_server.tools.detection.zscore",
+    ["zscore_window", "detect_zscore"],
+)
+_DETECT_MEAN_SHIFT = _resolve_callable(
+    "mcp_server.tools.detection.mean_shift",
+    ["mean_shift_window", "detect_mean_shift"],
+)
+_DETECT_SR = _resolve_callable(
+    "mcp_server.tools.detection.sr",
+    ["detect_sr"],
+)
+_DETECT_AR = _resolve_callable(
+    "mcp_server.tools.detection.ar",
+    ["detect_ar"],
+)
+_DETECT_PROPHET = _resolve_callable(
+    "mcp_server.tools.detection.prophet",
+    ["detect_prophet"],
+)
+
+_CLASSIFY_ANOMALY_EVENT = _resolve_callable(
+    "mcp_server.tools.classification.anomaly_type",
+    ["classify_anomaly_event"],
+)
+
+
+# ============================================================
+# Tool wrappers (Strictly documented following industrial standards)
+# ============================================================
+@mcp.tool(name="pre_resample")
+def pre_resample(
+    timestamps_ms: List[int],
+    values: List[List[float]],
+    target_interval_sec: float,
+    max_gap_sec: float = 300.0,
+) -> Dict[str, Any]:
+    """
+    [PHASE 2: PREPROCESSING] Interpolates and resamples the time-series data.
+    Use this tool when Phase 1 indicates missing points or uneven timestamps.
+    Args:
+        timestamps_ms: List of original timestamps.
+        values: 2D list of original data matrix.
+        target_interval_sec: Target sampling interval in seconds.
+        max_gap_sec: Maximum gap to interpolate across.
+    Returns:
+        JSON object containing resampled 'timestamps_ms' and 'values'.
+    """
+    out = _call_adaptively(
+        _PRE_RESAMPLE,
+        base_kwargs={
+            "timestamps_ms": timestamps_ms,
+            "values": values,
+            "target_interval_sec": target_interval_sec,
+            "max_gap_sec": max_gap_sec,
+        },
+    )
+    return _to_dict_result(out)
+
+
+@mcp.tool(name="pre_smooth")
+def pre_smooth(
+    values: List[List[float]],
+    method: str = "moving_average",
+    window: int = 5,
+    alpha: float = 0.3,
+    return_residual: bool = False,
+) -> Dict[str, Any]:
+    """
+    [PHASE 2: PREPROCESSING] Applies smoothing as a REAL transformation step.
+    Use this tool when Phase 1 indicates noisy fluctuations or when local abnormal clusters may be hidden in noise. If you want downstream detectors to operate on the residual-transformed signal, set return_residual=True.
+    Args:
+        values: 2D list of original data matrix.
+        method: Smoothing method ('moving_average', etc.).
+        window: Window size for moving average.
+        alpha: Smoothing factor for EMA.
+        return_residual: Whether to return the noise residual.
+    Returns:
+        JSON object containing smoothed 'values'.
+    """
+    out = _call_adaptively(
+        _PRE_SMOOTH,
+        base_kwargs={
+            "values": values,
+            "method": method,
+            "window": window,
+            "alpha": alpha,
+            "return_residual": return_residual,
+        },
+    )
+    return _to_dict_result(out)
+
+
+@mcp.tool(name="extract_features_basic")
+def extract_features_basic(
+    X: List[List[float]],
+    timestamps_ms: Optional[List[int]] = None,
+    config: Optional[BasicFeaturesConfig] = None,
+) -> Dict[str, Any]:
+    """
+    [PHASE 1: MACRO PROFILING] Extracts MACRO statistical summaries from the time-series window.
+    MUST be the first tool called. Provides essential routing features like 'diff_std' and 'lag-1 autocorrelation'.
+    Args:
+        X: 2D list of raw data matrix.
+        timestamps_ms: Optional timestamps.
+        config: Optional configuration object.
+    Returns:
+        JSON object containing 'features', 'feature_names', and 'meta'.
+    """
+    cfg_dict = config.model_dump(exclude_unset=True) if config else {}
+    out = _call_adaptively(
+        _EXTRACT_FEATURES_BASIC,
+        base_kwargs={
+            "X": X,
+            "timestamps_ms": timestamps_ms,
+        },
+        config=cfg_dict,
+    )
+
+    if isinstance(out, tuple) and len(out) == 3:
+        features, feature_names, meta = out
+        return {
+            "features": features,
+            "feature_names": feature_names,
+            "meta": meta,
+        }
+
+    return _to_dict_result(out)
+
+
+@mcp.tool(name="detect_zscore")
+def detect_zscore(
+    X: List[List[float]],
+    timestamps_ms: Optional[List[int]] = None,
+    config: Optional[ZScoreConfig] = None,
+) -> Dict[str, Any]:
+    """
+    [PHASE 3: DETECTION] Local robust z-score burst detector.
+    Highly effective for direct local abnormal clusters or short spike bursts that should produce formal >=3-point event evidence under the paper's strict scheme B.
+    Args:
+        X: 2D list of univariate data.
+        timestamps_ms: Optional timestamps.
+        config: Configuration containing empirical quantile threshold.
+    Returns:
+        JSON object complying with DetectionResultBase protocol, including 'events' array.
+    """
+    cfg_dict = config.model_dump(exclude_unset=True) if config else {}
+    out = _call_adaptively(
+        _DETECT_ZSCORE,
+        base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
+        config=cfg_dict,
+    )
+    return _to_dict_result(out)
+
+
+@mcp.tool(name="detect_mean_shift")
+def detect_mean_shift(
+    X: List[List[float]],
+    timestamps_ms: Optional[List[int]] = None,
+    config: Optional[MeanShiftConfig] = None,
+) -> Dict[str, Any]:
+    """
+    [PHASE 3: DETECTION] Localized mean-shift / plateau detector.
+    Highly effective for abrupt baseline changes, plateaus, and regime shifts. Returns localized event spans rather than treating the whole suffix as abnormal by default.
+    Args:
+        X: 2D list of univariate data.
+        timestamps_ms: Optional timestamps.
+        config: Configuration containing drift threshold.
+    Returns:
+        JSON object complying with DetectionResultBase protocol, including 'events' array.
+    """
+    cfg_dict = config.model_dump(exclude_unset=True) if config else {}
+    out = _call_adaptively(
+        _DETECT_MEAN_SHIFT,
+        base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
+        config=cfg_dict,
+    )
+    return _to_dict_result(out)
+
+
+@mcp.tool(name="detect_sr")
+def detect_sr(
+    X: List[List[float]],
+    timestamps_ms: Optional[List[int]] = None,
+    config: Optional[SRConfig] = None,
+) -> Dict[str, Any]:
+    """
+    [PHASE 3: DETECTION] Spectral Residual (SOTA) Pattern Detector.
+    Highly effective for identifying structural pattern destruction or periodicity anomalies using Fourier Transforms.
+    Args:
+        X: 2D list of univariate data.
+        timestamps_ms: Optional timestamps.
+        config: Configuration containing saliency map threshold.
+    Returns:
+        JSON object complying with DetectionResultBase protocol, including 'events' array.
+    """
+    cfg_dict = config.model_dump(exclude_unset=True) if config else {}
+    out = _call_adaptively(
+        _DETECT_SR,
+        base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
+        config=cfg_dict,
+    )
+    return _to_dict_result(out)
+
+
+@mcp.tool(name="detect_ar")
+def detect_ar(
+    X: List[List[float]],
+    timestamps_ms: Optional[List[int]] = None,
+    config: Optional[ARConfig] = None,
+) -> Dict[str, Any]:
+    """
+    [PHASE 3: DETECTION] AutoRegression (AR) temporal-break detector.
+    Prefer this when lag-1 autocorrelation is truly strong and the signal behaves like a smooth trend whose dynamics might break.
+    Args:
+        X: 2D list of univariate data.
+        timestamps_ms: Optional timestamps.
+        config: Configuration containing lag order (p) and residual threshold.
+    Returns:
+        JSON object complying with DetectionResultBase protocol, including 'events' array.
+    """
+    cfg_dict = config.model_dump(exclude_unset=True) if config else {}
+    out = _call_adaptively(
+        _DETECT_AR,
+        base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
+        config=cfg_dict,
+    )
+    return _to_dict_result(out)
+
+
+@mcp.tool(name="detect_prophet")
+def detect_prophet(
+    X: List[List[float]],
+    timestamps_ms: Optional[List[int]] = None,
+    config: Optional[ProphetConfig] = None,
+) -> Dict[str, Any]:
+    """
+    [PHASE 3: DETECTION] Prophet forecast-residual detector.
+    Prefer this when the window resembles a piecewise trend or expected-trend breakage better judged through forecast residuals rather than raw level alone.
+    Args:
+        X: 2D list of univariate data.
+        timestamps_ms: Optional timestamps.
+        config: Configuration containing Prophet residual threshold and changepoint sensitivity.
+    Returns:
+        JSON object complying with DetectionResultBase protocol, including 'events' array.
+    """
+    cfg_dict = config.model_dump(exclude_unset=True) if config else {}
+    out = _call_adaptively(
+        _DETECT_PROPHET,
+        base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
+        config=cfg_dict,
+    )
+    return _to_dict_result(out)
+
+
+@mcp.tool(name="classify_anomaly_event")
+def classify_anomaly_event(
+    event: Optional[Dict[str, Any]] = None,
+    config: Optional[Dict[str, Any]] = None,
+    **kwargs: Any,
+) -> AnomalyClassificationResult:
+    """
+    Classifies a detected anomaly event into a specific taxonomic category.
+    Args:
+        event: A single DetectionEvent dict from a detection tool.
+        config: Classification configuration.
+    Returns:
+        AnomalyClassificationResult object.
+    """
+    result = _CLASSIFY_ANOMALY_EVENT(
+        event=event,
+        config=config,
+        **kwargs,
+    )
+    if not isinstance(result, dict):
+        raise TypeError("classify_anomaly_event must return a dict-like result.")
+    return result  # type: ignore[return-value]
+
+
+if __name__ == "__main__":
+    mcp.run()

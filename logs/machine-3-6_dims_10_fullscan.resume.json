@@ -1,0 +1,55 @@
+{
+  "machine_name": "machine-3-6",
+  "selected_dims_1based": [
+    10
+  ],
+  "window_points": 120,
+  "step_points": 120,
+  "num_complete_windows": 239,
+  "processed_pair_count": 239,
+  "total_pair_count": 239,
+  "completed": true,
+  "checkpoint_jsonl_path": "D:\\AIOps\\mcp\\logs\\machine-3-6_dims_10_fullscan.windows.jsonl",
+  "last_completed_pair": null,
+  "updated_at": "2026-03-30 02:44:42",
+  "summary": {
+    "total_windows_processed": 239,
+    "total_windows_evaluated": 235,
+    "total_windows_ignored_unknown": 0,
+    "total_latency_ms": 14502955.911000006,
+    "total_token_usage": {
+      "prompt_tokens": 3860149,
+      "completion_tokens": 1062128,
+      "total_tokens": 4922277
+    },
+    "per_dimension_confusion_summary": {
+      "tp": 7,
+      "fp": 5,
+      "fn": 6,
+      "tn": 217,
+      "ignored_unknown": 0
+    },
+    "machine_window_confusion_summary": {
+      "tp": 7,
+      "fp": 5,
+      "fn": 7,
+      "tn": 220,
+      "ignored_unknown": 0
+    },
+    "machine_window_metrics": {
+      "precision": 0.583333,
+      "recall": 0.5,
+      "f1": 0.538462,
+      "accuracy": 0.949791
+    },
+    "dimension_metrics": {
+      "dim_10": {
+        "precision": 0.583333,
+        "recall": 0.538462,
+        "f1": 0.56,
+        "accuracy": 0.953191
+      }
+    }
+  },
+  "final_log_path": "D:\\AIOps\\mcp\\logs\\run_machine-3-6_dims_10_fullscan_20260330_024442.json"
+}
