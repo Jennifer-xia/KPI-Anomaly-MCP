@@ -8,6 +8,13 @@ wheels/
 
 # Virtual environments
 .venv
+.uv-cache/
 
 #链接通义千问
 .env
+prepared_kpi/
+.pytest_cache/
+pytest-cache-files-*/
+history-tool-*/
+logs/
+.vscode/

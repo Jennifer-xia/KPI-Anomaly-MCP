@@ -1,22 +1,25 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from typing_extensions import TypedDict
 
-Matrix = List[List[float]]
+Matrix = List[List[Optional[float]]]
 
 
-class PreprocessResult(TypedDict):
+class PreprocessResult(TypedDict, total=False):
     """
-    统一预处理输出：
-    - timestamps_ms: 统一到固定间隔后的时间戳（ms）
-    - X_resampled: 插值/重采样后的原序列（可能仍含噪）
-    - X: 平滑后的序列（默认作为后续检测输入）
-    - residual: 原序列 - 平滑序列（用于 spike / 变化检测很有用）
-    - meta: 过程元数据（pipeline 参数、nan_ratio、dims、points 等）
+    Unified preprocessing output protocol for the KPI pipeline.
+    - timestamps_ms: aligned timestamps after validation / interpolation
+    - X: downstream signal after preprocessing
+    - residual: optional residual signal after smoothing
+    - is_imputed: points filled by the interpolation tool
+    - remaining_missing_mask: points still missing after preprocessing
+    - meta: process summary and gap strategies
     """
+
     timestamps_ms: List[int]
-    X_resampled: Matrix
     X: Matrix
     residual: Matrix
+    is_imputed: List[int]
+    remaining_missing_mask: List[int]
     meta: Dict[str, Any]

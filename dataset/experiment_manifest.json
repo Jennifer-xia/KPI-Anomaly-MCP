@@ -1,0 +1,120 @@
+{
+  "experiment_id": "kpi19_daylevel_v1",
+  "created_at": "2026-04-02 21:26:47",
+  "dataset_name": "KPI-Anomaly-Detection",
+  "dataset_root": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s",
+  "local_timezone_name": "Asia/Shanghai",
+  "sampling_interval_sec": 60,
+  "expected_day_slot_count": 1440,
+  "window_points": 120,
+  "step_points": 120,
+  "prediction_output": "anomalous_spans",
+  "prediction_span_index_mode": "window_local_closed_interval",
+  "prediction_min_span_points": 5,
+  "primary_eval_level": "point",
+  "secondary_eval_level": "span",
+  "span_match_mode": "one_to_one_max_cardinality",
+  "span_iou_thresholds": [
+    0.1,
+    0.3,
+    0.5
+  ],
+  "label_visible_to_llm": false,
+  "selected_series_days": [
+    {
+      "series_id": "02e99bd4f6cfb33f",
+      "date": "2017-05-11",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\02e99bd4f6cfb33f\\2017-05-11.csv"
+    },
+    {
+      "series_id": "09513ae3e75778a3",
+      "date": "2017-05-25",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\09513ae3e75778a3\\2017-05-25.csv"
+    },
+    {
+      "series_id": "18fbb1d5a5dc099d",
+      "date": "2017-06-28",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\18fbb1d5a5dc099d\\2017-06-28.csv"
+    },
+    {
+      "series_id": "1c35dbf57f55f5e4",
+      "date": "2017-07-26",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\1c35dbf57f55f5e4\\2017-07-26.csv"
+    },
+    {
+      "series_id": "40e25005ff8992bd",
+      "date": "2017-06-07",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\40e25005ff8992bd\\2017-06-07.csv"
+    },
+    {
+      "series_id": "71595dd7171f4540",
+      "date": "2017-06-01",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\71595dd7171f4540\\2017-06-01.csv"
+    },
+    {
+      "series_id": "7c189dd36f048a6c",
+      "date": "2017-04-14",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\7c189dd36f048a6c\\2017-04-14.csv"
+    },
+    {
+      "series_id": "88cf3a776ba00e7c",
+      "date": "2017-05-04",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\88cf3a776ba00e7c\\2017-05-04.csv"
+    },
+    {
+      "series_id": "8bef9af9a922e0b3",
+      "date": "2017-04-14",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\8bef9af9a922e0b3\\2017-04-14.csv"
+    },
+    {
+      "series_id": "8c892e5525f3e491",
+      "date": "2017-06-06",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\8c892e5525f3e491\\2017-06-06.csv"
+    },
+    {
+      "series_id": "9bd90500bfd11edb",
+      "date": "2017-05-04",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\9bd90500bfd11edb\\2017-05-04.csv"
+    },
+    {
+      "series_id": "9ee5879409dccef9",
+      "date": "2017-05-19",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\9ee5879409dccef9\\2017-05-19.csv"
+    },
+    {
+      "series_id": "a40b1df87e3f1c87",
+      "date": "2017-04-14",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\a40b1df87e3f1c87\\2017-04-14.csv"
+    },
+    {
+      "series_id": "a5bf5d65261d859a",
+      "date": "2017-07-20",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\a5bf5d65261d859a\\2017-07-20.csv"
+    },
+    {
+      "series_id": "affb01ca2b4f0b45",
+      "date": "2017-04-14",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\affb01ca2b4f0b45\\2017-04-14.csv"
+    },
+    {
+      "series_id": "c58bfcbacb2822d1",
+      "date": "2017-07-14",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\c58bfcbacb2822d1\\2017-07-14.csv"
+    },
+    {
+      "series_id": "cff6d3c01e6a6bfa",
+      "date": "2017-06-01",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\cff6d3c01e6a6bfa\\2017-06-01.csv"
+    },
+    {
+      "series_id": "da403e4e3f87c9e0",
+      "date": "2017-06-28",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\da403e4e3f87c9e0\\2017-06-28.csv"
+    },
+    {
+      "series_id": "e0770391decc44ce",
+      "date": "2017-06-06",
+      "input_csv_path": "D:\\AIOps\\KPI-Anomaly-Detection-master\\Preliminary_dataset\\train_by_day\\60s\\e0770391decc44ce\\2017-06-06.csv"
+    }
+  ]
+}
