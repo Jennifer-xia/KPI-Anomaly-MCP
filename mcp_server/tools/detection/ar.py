@@ -57,11 +57,6 @@ def detect_ar(
         raise ValueError("AutoRegression (AR) strictly requires univariate data (N=1).")
     
     series = X_mat[:, 0]
-    if np.isnan(series).any():
-        raise ValueError(
-            "AutoRegression detector does not accept NaN values. "
-            "Please call pre_interpolate first or choose a NaN-tolerant detector."
-        )
     
     if T <= p + 1:
         raise ValueError(f"Window size {T} is too short to fit AR({p}) model.")

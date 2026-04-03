@@ -1,136 +1,105 @@
-# MCP + LLM 单指标异常检测框架
+# MCP + LLM 指标异常检测框架（主线版）
 
-## 1. 当前目标
-当前主线版本面向单变量 KPI 日级实验，目标是验证：
+## 1. 项目目标
+本项目面向多指标监控场景，构建一个“**大模型决策 + MCP工具执行**”的异常检测框架。
 
-- MCP 是否能把不同预处理、检测、复核工具统一封装为稳定接口
-- LLM 是否能在窗口级别自主选择工具路径
-- 在 KPI 数据存在缺失、周期性和异常形态差异时，LLM 主导的路由是否具备实验价值
+核心思想：
+- **MCP** 负责封装一组可复用的预处理、基线拟合、异常检测、异常分类工具
+- **大模型（LLM）** 负责根据窗口内指标特征，自动决策：
+  - 是否预处理
+  - 选哪个主检测器
+  - 是否加复核检测器
+  - 是否做异常类型分类
+- **执行器（executor）** 按 LLM 输出的 `AgentPlan` 调用 MCP 工具
+- **在线 runner** 按滑动窗口循环执行，并输出运维可读的异常事件汇总
 
-当前实验对象是 `KPI-Anomaly-Detection-master` 中已经筛选好的 19 个 `series_id/date` 样本，采样间隔固定为 `60s`。
+这样即使没有丰富运维经验，也可以通过统一框架完成多类型指标异常检测。
 
-## 2. 当前主链路
-核心执行入口：
+---
 
-- [client_online_agent_mcp.py](/D:/AIOps/mcp/mcp-servers/client_online_agent_mcp.py)
-- [mcp_server/kpi_day_execution.py](/D:/AIOps/mcp/mcp-servers/mcp_server/kpi_day_execution.py)
+## 2. 主线架构（当前版本）
+主线调用链如下：
 
-当前窗口级执行顺序是固定状态机：
+`online_runner_async`
+→ 生成窗口特征摘要（feature_summary）
+→ `llm_pipeline_agent`（LLM 输出 AgentPlan）
+→ `executor_mcp`（按计划调用 MCP 工具）
+→ `event_summary`（跨窗口事件合并与运维化输出）
 
-1. `extract_features_basic`
-2. `pre_interpolate` / `pre_smooth` / `skip_preprocessing`
-3. 选择 1 个或多个检测/分类工具
-4. `fetch_same_slot_history`
-5. `submit_final_verdict`
+### 2.1 LLM 的职责（决策）
+LLM 不直接检测，只输出结构化计划（`AgentPlan`）：
+- `preprocess_steps`
+- `primary_detector`
+- `recheck_detectors`
+- `need_classification`
+- `*_params`
+- `rationale`
+- `confidence`
 
-说明：
+### 2.2 MCP 的职责（执行）
+MCP 提供统一工具接口，执行实际计算：
+- 预处理：插值/重采样、平滑
+- 基线：zscore / mahal / var
+- 检测：iforest / zscore / mahal / var / mean_shift
+- 分类：点异常 / 段异常
 
-- 原始窗口数据会以 `raw + null` 形式交给 LLM
-- 不再在 LLM 之前默认填补缺失
-- 历史同槽复核是固定步骤，不再是可选步骤
+---
 
-## 3. 当前启用工具
-### 预处理
-- `pre_interpolate`
-  - 严格 60s 网格
-  - 中间缺口 `g <= 5`：前后最近有效点按时间加权插值
-  - 边界缺口 `<= 2`：单侧最近邻补值
-  - 更长缺口：保留 `NaN`
-  - 返回 `is_imputed` 和 `remaining_missing_mask`
-- `pre_smooth`
+## 3. 运行窗口约定（重要）
+当前主线默认配置（可改）：
 
-### 检测
+- `window_points = 120`
+- `step_points = 60`
+- `sampling_interval_sec = 5`
+
+对应：
+- 单窗口时长 = `120 × 5s = 10分钟`
+- 滑窗步长 = `60 × 5s = 5分钟`
+
+> 注意：窗口时长不是写死的，应始终由 `window_points * sampling_interval_sec` 计算。
+
+---
+
+## 4. 当前已实现工具（MCP）
+### 4.1 预处理
+- `pre_resample`：插值/重采样（时间对齐）
+- `pre_smooth`：平滑（降噪）
+
+### 4.2 基线拟合
+- `fit_zscore_baseline`
+- `fit_mahal_baseline`
+- `fit_var_baseline`
+
+### 4.3 异常检测
+- `detect_iforest`
 - `detect_zscore`
+- `detect_mahal`
+- `detect_var`
 - `detect_mean_shift`
-- `detect_sr`
-- `detect_ar`
-- `detect_prophet`
-  - 仅在安装了可选依赖 `prophet` 时暴露给 LLM
+- `detect_conv_ae`（预留，未完成）
 
-### 复核与分类
-- `fetch_same_slot_history`
-- `classify_anomaly_event`
+### 4.4 异常分类
+- `classify_anomaly_event`（点异常 / 段异常）
 
-## 4. 目录说明
+---
+
+## 5. 项目目录（主线）
 ```text
 mcp-servers/
-├─ dataset/
-│  ├─ kpi_selected_days.py
-│  └─ build_experiment_manifest.py
 ├─ mcp_server/
-│  ├─ config/
-│  ├─ data/
-│  ├─ eval/
-│  ├─ prompts/
-│  ├─ schemas/
-│  ├─ tools/
-│  │  ├─ preprocess/
-│  │  ├─ detection/
-│  │  ├─ recheck/
-│  │  └─ classification/
-│  ├─ kpi_day_execution.py
-│  └─ server.py
-├─ client_online_agent_mcp.py
-└─ pyproject.toml
-```
-
-## 5. 运行前提
-### 环境
-- Python `>=3.11`
-- 使用 `uv`
-- `.env` 中提供 `CHATANYWHERE_API_KEY`
-
-### 安装依赖
-基础实验：
-
-```powershell
-uv sync
-```
-
-如果后续需要 Prophet：
-
-```powershell
-uv sync --extra prophet
-```
-
-## 6. 单天实验运行
-示例：
-
-```powershell
-uv run python client_online_agent_mcp.py --series-id 02e99bd4f6cfb33f --date 2017-05-11 --log-root logs/kpi_one_day_test
-```
-
-输出目录：
-
-```text
-logs/kpi_one_day_test/<series_id>/<date>/
-├─ resume.json
-├─ windows_infer.jsonl
-├─ windows_eval.jsonl
-└─ summary.json
-```
-
-重点关注：
-
-- `windows_infer.jsonl`：每窗 LLM 调用了哪些工具
-- `windows_eval.jsonl`：每窗点级评估结果
-- `summary.json`：当天汇总指标
-
-## 7. 当前默认实验配置
-- `sampling_interval_sec = 60`
-- `expected_day_slot_count = 1440`
-- `window_points = 120`
-- `step_points = 120`
-- `prediction_min_span_points = 5`
-
-即：
-
-- 每天 1440 个点
-- 每窗 120 点
-- 每天共 12 个非重叠窗口
-
-## 8. 当前已知但仍需夏同学确认的事项
-- 当前代码已经输出一套完整 span overlap 指标：
-  - `overlap_any`：一对一最大匹配，只要求有正向重叠
-  - `iou_at_0_1` / `iou_at_0_3` / `iou_at_0_5`：一对一最大匹配并要求 IoU 达到阈值
-- 如果后续论文只保留一个主 span 指标，需要再从这组指标里选定主口径。
+│  ├─ server.py                      # MCP 工具注册入口（FastMCP）
+│  ├─ schemas/                       # 输入输出 schema（含 AgentPlan）
+│  ├─ tools/                         # 预处理 / 基线 / 检测 / 分类工具
+│  ├─ data/rs_anomic_adapter.py      # rs-anomic 数据适配器
+│  ├─ orchestration/
+│  │  ├─ tool_catalog.py             # 给 LLM 的工具目录
+│  │  ├─ llm_pipeline_agent.py       # Prompt -> LLM -> AgentPlan
+│  │  ├─ executor_mcp.py             # 按 AgentPlan 执行 MCP 工具
+│  │  ├─ online_runner_async.py      # 主线在线滑窗执行器
+│  │  └─ event_summary.py            # 跨窗口合并 + 运维化汇总
+│  └─ skills/
+│     └─ agent_mcp_anomaly_detection.md   # 统一规划 Prompt
+├─ tests/                            # 主线 + 工具层测试
+├─ client_online_agent_mcp.py        # 主线演示客户端（真实 LLM + 真实 MCP）
+├─ client.py                         # MCP 客户端封装
+└─ README.md

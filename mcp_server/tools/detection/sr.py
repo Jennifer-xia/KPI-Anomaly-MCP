@@ -56,11 +56,6 @@ def detect_sr(
         raise ValueError("Spectral Residual (SR) strictly requires univariate data (N=1).")
     
     series = X_mat[:, 0]
-    if np.isnan(series).any():
-        raise ValueError(
-            "Spectral Residual detector does not accept NaN values. "
-            "Please call pre_interpolate first or choose a NaN-tolerant detector."
-        )
     
     # 1. Fourier Transform & Spectral Residual Computation
     fft_vals = np.fft.fft(series)
