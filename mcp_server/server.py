@@ -8,6 +8,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
 from mcp_server.schemas.classification import AnomalyClassificationResult
+from mcp_server.schemas.review import SeasonalReferenceReviewResult
 
 mcp = FastMCP("mcp-anomaly-server")
 MatrixInput = List[List[Optional[float]]]
@@ -116,6 +117,20 @@ class ProphetConfig(BaseModel):
     )
 
 
+class SeasonalReviewConfig(BaseModel):
+    observed_ratio_threshold: float = Field(
+        default=0.95,
+        ge=0.0,
+        le=1.0,
+        description="Minimum observed ratio required for the reference window to be allowed to override the first-stage result.",
+    )
+    severe_gap_min_points: int = Field(
+        default=60,
+        ge=1,
+        description="If the longest missing run inside the reference window reaches this value, the reference window is not allowed to override the first-stage result.",
+    )
+
+
 # ============================================================
 # Dynamic resolver helpers
 # ============================================================
@@ -203,6 +218,10 @@ _DETECT_PROPHET = _resolve_callable(
 _CLASSIFY_ANOMALY_EVENT = _resolve_callable(
     "mcp_server.tools.classification.anomaly_type",
     ["classify_anomaly_event"],
+)
+_REVIEW_SEASONAL_REFERENCE = _resolve_callable(
+    "mcp_server.tools.review.seasonal_reference",
+    ["review_seasonal_reference"],
 )
 
 
@@ -464,6 +483,54 @@ def classify_anomaly_event(
     )
     if not isinstance(result, dict):
         raise TypeError("classify_anomaly_event must return a dict-like result.")
+    return result  # type: ignore[return-value]
+
+
+@mcp.tool(name="review_seasonal_reference")
+def review_seasonal_reference(
+    final_spans: Optional[List[List[int]]] = None,
+    raw_verdict_spans: Optional[List[List[int]]] = None,
+    suppressed_evidence_spans: Optional[List[List[int]]] = None,
+    span_decisions: Optional[List[Dict[str, Any]]] = None,
+    kpi_id: Optional[str] = None,
+    current_csv_path: Optional[str] = None,
+    window_idx: Optional[int] = None,
+    current_values: Optional[MatrixInput] = None,
+    observed_mask: Optional[List[int]] = None,
+    config: Optional[SeasonalReviewConfig] = None,
+) -> SeasonalReferenceReviewResult:
+    """
+    [PHASE 5: SEASONAL REFERENCE REVIEW] Reviews the current window against a fixed same-KPI reference day.
+    Use this tool after first-stage detector/classifier evidence has been gathered and before the final verdict.
+    Args:
+        final_spans: First-stage current final candidate spans (closed dense intervals [l, r]).
+        raw_verdict_spans: Raw candidate spans before deterministic postprocessing.
+        suppressed_evidence_spans: Tool-supported spans that were suppressed during first-stage reasoning.
+        span_decisions: First-stage per-span decision records.
+        kpi_id: KPI identifier. Client-owned and injected automatically.
+        current_csv_path: Current KPI CSV path. Client-owned and injected automatically.
+        window_idx: Dense daily window index. Client-owned and injected automatically.
+        current_values: Current [120, 1] detector-ready window values. Client-owned and injected automatically.
+        observed_mask: Current observed-mask vector. Client-owned and injected automatically.
+        config: Seasonal review configuration.
+    Returns:
+        SeasonalReferenceReviewResult object containing reference-window quality, candidate reviews, and a recommendation.
+    """
+    cfg_dict = config.model_dump(exclude_unset=True) if config else {}
+    result = _REVIEW_SEASONAL_REFERENCE(
+        kpi_id=kpi_id,
+        current_csv_path=current_csv_path,
+        window_idx=window_idx,
+        current_values=current_values,
+        observed_mask=observed_mask,
+        final_spans=final_spans,
+        raw_verdict_spans=raw_verdict_spans,
+        suppressed_evidence_spans=suppressed_evidence_spans,
+        span_decisions=span_decisions,
+        **cfg_dict,
+    )
+    if not isinstance(result, dict):
+        raise TypeError("review_seasonal_reference must return a dict-like result.")
     return result  # type: ignore[return-value]
 
 

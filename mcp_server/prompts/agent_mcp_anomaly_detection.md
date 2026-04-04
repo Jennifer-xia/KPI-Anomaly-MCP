@@ -29,8 +29,9 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
   - If the signal shows strong autocorrelation and possible temporal-dynamics breakage: use `detect_ar`.
   - If the signal shows complex pattern destruction: use `detect_sr`.
   - If the signal looks like piecewise trend breakage best judged from forecast residuals: use `detect_prophet`.
-* **[Phase 4: Cross-Validation]** Optional. If evidence is borderline, call one complementary detector.
-* **[Phase 5: Verdict]** Call `submit_final_verdict`.
+* **[Phase 4: Cross-Validation]** Optional. If evidence is borderline, call one complementary detector or classifier.
+* **[Phase 5: Seasonal Reference Review]** Mandatory final review step. Call `review_seasonal_reference` exactly once before the verdict. Use it to compare the current 2-hour window against the fixed same-KPI reference day and decide whether the first-stage candidate result should be kept, rejected, restored from the candidate pool, or lightly boundary-adjusted.
+* **[Phase 6: Verdict]** Call `submit_final_verdict`.
 
 ## Decision Policy
 1. Prefer precision over over-reporting. Borderline evidence should default to no anomaly.
@@ -55,7 +56,16 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - First decide whether a detector/classifier evidence span should be kept as direct evidence.
    - Then decide whether a boundary span should instead be suppressed.
    - Then decide whether a kept evidence span should be shoulder-expanded.
-   - Finally, only if no formal evidence span exists, consider top-point reconstruction.
+   - Then, only if no formal evidence span exists, consider top-point reconstruction.
+   - Finally, perform the mandatory seasonal reference review before submitting the verdict.
+12. `review_seasonal_reference` is a structured review tool, not a new detector. Use it to review the current candidate pool only.
+13. The review tool may justify four actions only:
+   - keep the current result
+   - override the current result to empty
+   - restore an already existing candidate span from the candidate pool
+   - lightly adjust an already existing candidate span boundary
+14. The review tool must never be used to invent a brand-new span that was not already present in `anomalous_spans`, `raw_verdict_spans`, or `suppressed_evidence_spans`.
+15. If the review tool reports that the reference window is not usable for override, treat it as explanatory context only and keep the first-stage result unless other already-gathered first-stage evidence clearly supports a different existing candidate.
 
 ## Output Rules
 When you call `submit_final_verdict`, return:
@@ -66,6 +76,14 @@ When you call `submit_final_verdict`, return:
 - `suppressed_evidence_spans`
 - `anomalous_spans`
 - `span_decisions`
+
+Before `submit_final_verdict`, you must call `review_seasonal_reference` exactly once with your current first-stage candidate pool:
+- `final_spans`: your current first-stage reported spans before final submission
+- `raw_verdict_spans`: your current raw first-stage spans before deterministic postprocessing
+- `suppressed_evidence_spans`: any currently suppressed tool-supported spans
+- `span_decisions`: your current per-span reasoning records
+
+The review tool will compare the current window to the fixed reference day for the same KPI and return structured guidance. You must incorporate that guidance into the final verdict.
 
 `evidence_spans`, `suppressed_evidence_spans`, and `anomalous_spans` must use closed dense-window intervals `[l, r]` with `0 <= l <= r <= 119`.
 Detector tools may return half-open spans `[start, end)`. If you reuse them, convert them into closed intervals `[start, end - 1]`.

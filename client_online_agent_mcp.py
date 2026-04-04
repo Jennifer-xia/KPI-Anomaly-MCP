@@ -338,13 +338,26 @@ def _summarize_timestamps_for_trace(timestamps_ms: Optional[List[int]]) -> Optio
     }
 
 
+def _summarize_mask_for_trace(mask: Any) -> Dict[str, Any]:
+    arr = np.asarray(mask, dtype=np.int32).reshape(-1)
+    return {
+        "length": int(arr.shape[0]),
+        "observed_points": int(np.sum(arr == 1)),
+        "missing_points": int(np.sum(arr == 0)),
+        "head": arr[:5].astype(int).tolist(),
+        "tail": arr[-5:].astype(int).tolist(),
+    }
+
+
 def _summarize_tool_arguments_for_trace(args: Dict[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for key, value in args.items():
-        if key in {"X", "values"}:
+        if key in {"X", "values", "current_values"}:
             out[key] = _summarize_matrix_for_trace(value)
         elif key in {"timestamps_ms", "target_timestamps_ms"}:
             out[key] = _summarize_timestamps_for_trace(value if isinstance(value, list) else None)
+        elif key == "observed_mask":
+            out[key] = _summarize_mask_for_trace(value)
         else:
             out[key] = copy.deepcopy(value)
     return out
@@ -394,6 +407,33 @@ def _trace_has_tool_failure(trace: List[Dict[str, Any]]) -> bool:
         if error_text:
             return True
     return False
+
+
+def _extract_secondary_review_from_trace(trace: List[Dict[str, Any]]) -> Dict[str, Any]:
+    for item in reversed(trace):
+        if not isinstance(item, dict):
+            continue
+        if item.get("stage") != "agent_call":
+            continue
+        if item.get("tool_name") != "review_seasonal_reference":
+            continue
+        result = item.get("tool_result")
+        return {
+            "called": True,
+            "latency_ms": float(item.get("latency_ms", 0.0)),
+            "tool_arguments": copy.deepcopy(item.get("tool_arguments", {})),
+            "tool_arguments_model": copy.deepcopy(item.get("tool_arguments_model", {})),
+            "tool_result": copy.deepcopy(result if isinstance(result, dict) else {"result": result}),
+            "error": item.get("error"),
+        }
+    return {
+        "called": False,
+        "latency_ms": 0.0,
+        "tool_arguments": {},
+        "tool_arguments_model": {},
+        "tool_result": {},
+        "error": None,
+    }
 
 
 def _longest_true_run(mask_1d: np.ndarray) -> int:
@@ -446,7 +486,17 @@ def _sanitize_assistant_message_for_history(message_payload: Dict[str, Any]) -> 
             parsed_args = json.loads(raw_args)
         except Exception:
             continue
-        for field in ["X", "values", "timestamps_ms", "target_timestamps_ms"]:
+        for field in [
+            "X",
+            "values",
+            "timestamps_ms",
+            "target_timestamps_ms",
+            "kpi_id",
+            "current_csv_path",
+            "window_idx",
+            "current_values",
+            "observed_mask",
+        ]:
             parsed_args.pop(field, None)
         fn_block["arguments"] = json.dumps(parsed_args, ensure_ascii=False)
 
@@ -1650,7 +1700,18 @@ class QwenMCPAgentRunner:
         for t in tools_response.tools:
             schema = copy.deepcopy(t.inputSchema)
 
-            keys_to_remove = ["X", "values", "timestamps_ms", "target_timestamps_ms", "baseline"]
+            keys_to_remove = [
+                "X",
+                "values",
+                "timestamps_ms",
+                "target_timestamps_ms",
+                "baseline",
+                "kpi_id",
+                "current_csv_path",
+                "window_idx",
+                "current_values",
+                "observed_mask",
+            ]
             if "properties" in schema:
                 for k in keys_to_remove:
                     schema["properties"].pop(k, None)
@@ -1720,6 +1781,9 @@ class QwenMCPAgentRunner:
         target_dim_display = config.get("target_dim_display", target_dim)
         target_machine = config.get("target_machine", "Unknown")
         window_idx_offset = int(config.get("window_idx_offset", 0))
+        enable_secondary_review = bool(config.get("enable_secondary_review", False))
+        secondary_review_config = copy.deepcopy(config.get("secondary_review_config", {}))
+        current_csv_path = str(config.get("current_csv_path", "")).strip()
         feature_data_matrix = np.asarray(config.get("feature_data_matrix", data_matrix), dtype=float)
         detector_data_matrix = np.asarray(config.get("detector_data_matrix", data_matrix), dtype=float)
         preprocess_source_matrix = np.asarray(config.get("preprocess_source_matrix", data_matrix), dtype=float)
@@ -1773,6 +1837,7 @@ class QwenMCPAgentRunner:
             feature_window = feature_data_matrix[start:end]
             detector_window = detector_data_matrix[start:end]
             ts_window = timestamps_ms[start:end] if timestamps_ms else None
+            raw_observed_mask_window = np.asarray(np.isfinite(np.asarray(X_window[:, 0], dtype=float)), dtype=np.int32)
             current_X_window = np.asarray(detector_window, dtype=float).copy()
             current_ts_window = list(ts_window) if ts_window is not None else None
             raw_missing_points = int(np.sum(~np.isfinite(np.asarray(X_window, dtype=float)[:, 0])))
@@ -1884,6 +1949,8 @@ class QwenMCPAgentRunner:
             for turn in range(max_turns):
                 current_tools: List[Dict[str, Any]] = []
                 current_missing_points = int(np.sum(~np.isfinite(current_X_window[:, 0])))
+                review_turn_idx = (max_turns - 2) if enable_secondary_review else None
+                final_turn_idx = max_turns - 1
                 if turn == 0:
                     allowed_names = {"extract_features_basic"}
                     current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
@@ -1984,7 +2051,24 @@ class QwenMCPAgentRunner:
                             ),
                         }
                     )
-                elif turn == max_turns - 1:
+                elif enable_secondary_review and review_turn_idx is not None and turn == review_turn_idx:
+                    allowed_names = {"review_seasonal_reference"}
+                    current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
+                    print("   [Agent] Phase 5 Gate: Forcing mandatory seasonal reference review.")
+                    messages.append(
+                        {
+                            "role": "system",
+                            "content": (
+                                "System Directive: You are now at the mandatory seasonal reference review phase. "
+                                "You MUST call 'review_seasonal_reference' exactly once before the final verdict. "
+                                "Pass your current candidate pool through final_spans, raw_verdict_spans, "
+                                "suppressed_evidence_spans, and span_decisions. This review step may only keep the "
+                                "current result, override it to empty, restore an existing candidate from the pool, "
+                                "or lightly adjust an existing span boundary. It must not invent a brand-new span."
+                            ),
+                        }
+                    )
+                elif turn == final_turn_idx:
                     allowed_names = {"submit_final_verdict"}
                     current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
                     print("   [Agent] ⚠️ Injecting final turn mandatory submission warning. All other tools masked.")
@@ -2009,8 +2093,9 @@ class QwenMCPAgentRunner:
                         "detect_ar",
                         "detect_prophet",
                         "classify_anomaly_event",
-                        "submit_final_verdict",
                     }
+                    if not enable_secondary_review:
+                        allowed_names.add("submit_final_verdict")
                     current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
 
                 print(f"   [Agent Turn {turn + 1}/{max_turns}] 🧠 Reasoning and deciding...")
@@ -2084,7 +2169,7 @@ class QwenMCPAgentRunner:
                 tool_calls = getattr(msg, "tool_calls", None)
                 if not tool_calls:
                     parsed_verdict = _try_parse_final_verdict_from_content(msg.content)
-                    if parsed_verdict is not None:
+                    if parsed_verdict is not None and "submit_final_verdict" in allowed_names:
                         print("   [Agent] ✅ Recovered final verdict from plain content without explicit tool_call.")
                         turn_trace["llm_content_rationale"] = msg.content or ""
                         turn_trace["tool_name"] = "submit_final_verdict_recovered_from_content"
@@ -2102,15 +2187,37 @@ class QwenMCPAgentRunner:
                     run_log_trace.append(turn_trace)
                     if turn < max_turns - 1:
                         print("   [Agent] LLM stopped issuing tool calls without submitting verdict. Forcing protocol recovery.")
-                        messages.append(
-                            {
-                                "role": "system",
-                                "content": (
+                        if allowed_names == {"review_seasonal_reference"}:
+                            recovery_message = (
+                                "System Protocol Warning: Plain text is not a valid termination action in this environment. "
+                                "You are currently in the mandatory seasonal reference review phase. "
+                                "You must call exactly one tool now: 'review_seasonal_reference'. "
+                                "Provide final_spans, raw_verdict_spans, suppressed_evidence_spans, and span_decisions."
+                            )
+                        elif allowed_names == {"submit_final_verdict"}:
+                            recovery_message = (
+                                "System Protocol Warning: Plain text is not a valid termination action in this environment. "
+                                "You must call exactly one tool now: 'submit_final_verdict'. "
+                                "Return evidence_spans, suppressed_evidence_spans, anomalous_spans, and span_decisions."
+                            )
+                        else:
+                            if "submit_final_verdict" in allowed_names:
+                                recovery_message = (
                                     "System Protocol Warning: Plain text is not a valid termination action in this environment. "
                                     "You must continue the state machine by calling exactly one tool. "
                                     "If you have enough evidence, call 'submit_final_verdict' with evidence_spans, anomalous_spans, and "
                                     "span_decisions. Otherwise call one detector or classifier tool."
-                                ),
+                                )
+                            else:
+                                recovery_message = (
+                                    "System Protocol Warning: Plain text is not a valid termination action in this environment. "
+                                    "You must continue the state machine by calling exactly one detector or classifier tool. "
+                                    "Do not submit the final verdict yet because the mandatory review step has not finished."
+                                )
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": recovery_message,
                             }
                         )
                         continue
@@ -2173,7 +2280,21 @@ class QwenMCPAgentRunner:
                     ok = True
                     error = None
                 else:
-                    client_owned_fields = [k for k in ["X", "values", "timestamps_ms", "target_timestamps_ms"] if k in args]
+                    client_owned_fields = [
+                        k
+                        for k in [
+                            "X",
+                            "values",
+                            "timestamps_ms",
+                            "target_timestamps_ms",
+                            "kpi_id",
+                            "current_csv_path",
+                            "window_idx",
+                            "current_values",
+                            "observed_mask",
+                        ]
+                        if k in args
+                    ]
                     if client_owned_fields:
                         manual_data_override_attempts += 1
                         protocol_violation_count += 1
@@ -2215,6 +2336,14 @@ class QwenMCPAgentRunner:
                         if current_ts_window is not None:
                             args["timestamps_ms"] = list(current_ts_window)
                         preprocess_context_policy = "window_self"
+                    elif func_name == "review_seasonal_reference":
+                        args["kpi_id"] = str(target_machine)
+                        args["current_csv_path"] = current_csv_path
+                        args["window_idx"] = int(current_window_idx)
+                        args["current_values"] = _matrix_to_tool_payload(current_X_window)
+                        args["observed_mask"] = raw_observed_mask_window.astype(int).tolist()
+                        if secondary_review_config and "config" not in args:
+                            args["config"] = copy.deepcopy(secondary_review_config)
                     else:
                         args["X"] = _matrix_to_tool_payload(current_X_window)
                         if current_ts_window is not None:
@@ -2621,6 +2750,18 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     "suppressed_evidence_spans": [],
                     "anomalous_spans": [],
                     "span_decisions": [],
+                    "secondary_review_applied": False,
+                    "secondary_review_trace": {
+                        "called": False,
+                        "latency_ms": 0.0,
+                        "tool_arguments": {},
+                        "tool_arguments_model": {},
+                        "tool_result": {},
+                        "error": None,
+                    },
+                    "secondary_review_tool_output": {},
+                    "secondary_review_recommendation": None,
+                    "secondary_review_summary": None,
                     "evidence_positive_indices": [],
                     "predicted_positive_indices": [],
                     "pred_label_1d_evidence": [0] * DEFAULT_WINDOW_POINTS,
@@ -2748,6 +2889,18 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                         "suppressed_evidence_spans": [],
                         "anomalous_spans": [],
                         "span_decisions": [],
+                        "secondary_review_applied": False,
+                        "secondary_review_trace": {
+                            "called": False,
+                            "latency_ms": 0.0,
+                            "tool_arguments": {},
+                            "tool_arguments_model": {},
+                            "tool_result": {},
+                            "error": None,
+                        },
+                        "secondary_review_tool_output": {},
+                        "secondary_review_recommendation": None,
+                        "secondary_review_summary": None,
                         "evidence_positive_indices": [],
                         "predicted_positive_indices": [],
                         "pred_label_1d_evidence": [0] * DEFAULT_WINDOW_POINTS,
@@ -2821,11 +2974,17 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     {
                         "window_points": DEFAULT_WINDOW_POINTS,
                         "step_points": DEFAULT_WINDOW_POINTS,
-                        "max_turns": 5,
+                        "max_turns": 6,
                         "target_machine": kpi_id,
                         "target_dim": 0,
                         "target_dim_display": "value",
                         "window_idx_offset": window_idx,
+                        "enable_secondary_review": True,
+                        "secondary_review_config": {
+                            "observed_ratio_threshold": 0.95,
+                            "severe_gap_min_points": DEFAULT_KPI_SEVERE_GAP_MIN_POINTS,
+                        },
+                        "current_csv_path": str(csv_path),
                         "feature_data_matrix": data_matrix_1d,
                         "detector_data_matrix": detector_matrix_1d,
                         "preprocess_source_matrix": values_dense,
@@ -2960,6 +3119,7 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
 
         trace = agent_result.get("run_log_trace", []) or []
         tools_called = [t.get("tool_name") for t in trace if isinstance(t, dict) and t.get("stage") == "agent_call"]
+        secondary_review_trace = _extract_secondary_review_from_trace(trace)
         verdict_submitted = bool(agent_result.get("verdict_submitted", False))
         verdict_source = agent_result.get("verdict_source")
         incomplete_verdict_reason = agent_result.get("incomplete_verdict_reason")
@@ -2999,6 +3159,8 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             "alignment_validation_errors": copy.deepcopy(alignment_validation.get("errors", [])),
             "alignment_validation_warnings": copy.deepcopy(alignment_validation.get("warnings", [])),
             "alignment_validation_scope": "raw_verdict",
+            "secondary_review_enabled": bool(enable_secondary_review),
+            "secondary_review_called": bool(secondary_review_trace.get("called", False)),
         }
         evidence_spans_raw_verdict = copy.deepcopy(alignment_validation.get("normalized_evidence_spans", []))
         suppressed_evidence_spans_raw_verdict = copy.deepcopy(
@@ -3100,6 +3262,15 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                 "span_decisions": normalized_span_decisions,
                 "deterministic_boundary_suppression_meta": deterministic_boundary_suppression_meta,
                 "single_point_fill_meta": single_point_fill_meta,
+                "secondary_review_applied": bool(secondary_review_trace.get("called", False)),
+                "secondary_review_trace": secondary_review_trace,
+                "secondary_review_tool_output": copy.deepcopy(secondary_review_trace.get("tool_result", {})),
+                "secondary_review_recommendation": (
+                    secondary_review_trace.get("tool_result", {}) or {}
+                ).get("review_recommendation"),
+                "secondary_review_summary": (
+                    secondary_review_trace.get("tool_result", {}) or {}
+                ).get("review_summary"),
                 "evidence_positive_indices": np.where(evidence_label_window == 1)[0].astype(int).tolist(),
                 "predicted_positive_indices": np.where(pred_label_window == 1)[0].astype(int).tolist(),
                 "pred_label_1d_evidence": evidence_label_window.astype(int).tolist(),
