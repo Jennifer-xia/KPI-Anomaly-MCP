@@ -2552,6 +2552,11 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
 
     values_dense_payload = _matrix_to_tool_payload(values_dense)
     max_window_attempts = max(1, DEFAULT_KPI_WINDOW_MAX_ATTEMPTS)
+    enable_secondary_review = True
+    secondary_review_config = {
+        "observed_ratio_threshold": 0.95,
+        "severe_gap_min_points": DEFAULT_KPI_SEVERE_GAP_MIN_POINTS,
+    }
 
     def _make_final_data_state(
         *,
@@ -2979,11 +2984,8 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                         "target_dim": 0,
                         "target_dim_display": "value",
                         "window_idx_offset": window_idx,
-                        "enable_secondary_review": True,
-                        "secondary_review_config": {
-                            "observed_ratio_threshold": 0.95,
-                            "severe_gap_min_points": DEFAULT_KPI_SEVERE_GAP_MIN_POINTS,
-                        },
+                        "enable_secondary_review": enable_secondary_review,
+                        "secondary_review_config": copy.deepcopy(secondary_review_config),
                         "current_csv_path": str(csv_path),
                         "feature_data_matrix": data_matrix_1d,
                         "detector_data_matrix": detector_matrix_1d,
