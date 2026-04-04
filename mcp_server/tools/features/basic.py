@@ -101,6 +101,18 @@ def _max_abs_run_ge3(x: np.ndarray, eps: float = 1e-12) -> float:
     return float(best)
 
 
+def _longest_nan_run(x: np.ndarray) -> int:
+    best = 0
+    cur = 0
+    for v in np.asarray(x, dtype=float).reshape(-1):
+        if np.isnan(v):
+            cur += 1
+            best = max(best, cur)
+        else:
+            cur = 0
+    return int(best)
+
+
 def extract_basic_features(
     X: Any,
     timestamps_ms: Optional[List[int]] = None,
@@ -139,6 +151,9 @@ def extract_basic_features(
     head_tail_gap_z_list: List[float] = []
     plateau_score_list: List[float] = []
     max_abs_run_ge3_list: List[float] = []
+    missing_ratio_list: List[float] = []
+    missing_count_list: List[int] = []
+    longest_missing_run_list: List[int] = []
 
     tail_points = max(3, min(T, int(round(T * 0.1))))
 
@@ -180,6 +195,13 @@ def extract_basic_features(
         zero_ratio_list.append(zero_ratio)
         longest_nonzero_run_list.append(longest_nonzero)
 
+        missing_ratio = float(np.mean(~np.isfinite(x)))
+        missing_count = int(np.sum(~np.isfinite(x)))
+        longest_missing_run = _longest_nan_run(x)
+        missing_ratio_list.append(missing_ratio)
+        missing_count_list.append(missing_count)
+        longest_missing_run_list.append(longest_missing_run)
+
         head = x[: max(3, T // 5)]
         tail = x[-max(3, T // 5) :]
         head_mean = _safe_nanmean(head)
@@ -213,6 +235,9 @@ def extract_basic_features(
                 f"dim{j}_head_tail_gap_z",
                 f"dim{j}_plateau_score",
                 f"dim{j}_max_abs_run_ge3",
+                f"dim{j}_missing_ratio",
+                f"dim{j}_missing_count",
+                f"dim{j}_longest_missing_run",
             ]
             features += [
                 mu,
@@ -232,6 +257,9 @@ def extract_basic_features(
                 head_tail_gap_z,
                 plateau_score,
                 run_ge3,
+                missing_ratio,
+                float(missing_count),
+                float(longest_missing_run),
             ]
 
     stds = np.nanstd(arr, axis=0)
@@ -261,6 +289,10 @@ def extract_basic_features(
         "plateau_score_max": float(np.max(plateau_score_list)) if plateau_score_list else None,
         "max_abs_run_ge3_mean": float(np.mean(max_abs_run_ge3_list)) if max_abs_run_ge3_list else None,
         "max_abs_run_ge3_max": float(np.max(max_abs_run_ge3_list)) if max_abs_run_ge3_list else None,
+        "missing_ratio_mean": float(np.mean(missing_ratio_list)) if missing_ratio_list else None,
+        "missing_ratio_max": float(np.max(missing_ratio_list)) if missing_ratio_list else None,
+        "missing_count_max": int(np.max(missing_count_list)) if missing_count_list else 0,
+        "longest_missing_run_max": int(np.max(longest_missing_run_list)) if longest_missing_run_list else 0,
         "moving_window": int(moving_window),
         "tail_points": int(tail_points),
     }

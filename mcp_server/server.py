@@ -212,19 +212,19 @@ _CLASSIFY_ANOMALY_EVENT = _resolve_callable(
 def pre_resample(
     timestamps_ms: List[int],
     values: List[List[float]],
-    target_interval_sec: float,
+    target_interval_sec: float = 60.0,
     max_gap_sec: float = 300.0,
 ) -> Dict[str, Any]:
     """
-    [PHASE 2: PREPROCESSING] Interpolates and resamples the time-series data.
-    Use this tool when Phase 1 indicates missing points or uneven timestamps.
+    [PHASE 2: PREPROCESSING] Fills missing points and, when needed, rebuilds a regular time grid.
+    Use this tool when Phase 1 indicates NaN placeholders, missing timestamps, or uneven sampling intervals.
     Args:
         timestamps_ms: List of original timestamps.
         values: 2D list of original data matrix.
-        target_interval_sec: Target sampling interval in seconds.
-        max_gap_sec: Maximum gap to interpolate across.
+        target_interval_sec: Target sampling interval in seconds. Defaults to 60 for KPI daily windows.
+        max_gap_sec: Maximum gap to interpolate across. Larger gaps remain NaN.
     Returns:
-        JSON object containing resampled 'timestamps_ms' and 'values'.
+        JSON object containing regularized 'timestamps_ms' and interpolated 'X'.
     """
     out = _call_adaptively(
         _PRE_RESAMPLE,

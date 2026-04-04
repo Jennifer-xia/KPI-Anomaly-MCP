@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import copy
 import json
 import os
@@ -26,14 +27,39 @@ BASE_URL = "https://api.chatanywhere.tech/v1"
 MODEL = "gpt-5-mini"
 DEFAULT_FLATLINE_STD_THRESHOLD = float(os.getenv("SMD_FLATLINE_STD_THRESHOLD", "1e-4"))
 DEFAULT_SMD_ROOT = Path(r"D:\AIOps\CSTCloudOps\datasets-main\MTS\SMD")
+DEFAULT_KPI_ROOT = Path(r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s")
 DEFAULT_PREPARED_LABEL_ROOT = Path(r"D:\AIOps\mcp")
 DEFAULT_LOG_ROOT = DEFAULT_PREPARED_LABEL_ROOT / "logs"
+DEFAULT_KPI_INTERVAL_SEC = 60
+DEFAULT_KPI_DAY_POINTS = 1440
 
 DEFAULT_SELECTED_DIMS: Dict[str, List[int]] = {
     "machine-2-2": [12],
     "machine-1-3": [12, 15],
     "machine-3-2": [9, 14],
     "machine-3-6": [10],
+}
+
+DEFAULT_KPI_CASES: Dict[str, str] = {
+    "02e99bd4f6cfb33f": "2017-05-12",
+    "09513ae3e75778a3": "2017-07-15",
+    "18fbb1d5a5dc099d": "2017-05-09",
+    "1c35dbf57f55f5e4": "2017-06-28",
+    "40e25005ff8992bd": "2017-07-26",
+    "71595dd7171f4540": "2017-05-23",
+    "7c189dd36f048a6c": "2017-04-14",
+    "88cf3a776ba00e7c": "2017-04-26",
+    "8bef9af9a922e0b3": "2017-05-23",
+    "8c892e5525f3e491": "2017-04-05",
+    "9bd90500bfd11edb": "2017-05-04",
+    "9ee5879409dccef9": "2017-05-24",
+    "a40b1df87e3f1c87": "2017-05-11",
+    "a5bf5d65261d859a": "2017-05-10",
+    "affb01ca2b4f0b45": "2017-05-23",
+    "c58bfcbacb2822d1": "2017-07-04",
+    "cff6d3c01e6a6bfa": "2017-05-23",
+    "da403e4e3f87c9e0": "2017-07-08",
+    "e0770391decc44ce": "2017-04-05",
 }
 
 WINDOW_GT_MIN_CONTIGUOUS_POINTS = 3
@@ -77,24 +103,19 @@ FINAL_VERDICT_SCHEMA = {
             "items": {"type": "string"},
             "description": "Tools actually called during this sequential analysis.",
         },
-        "window_has_anomaly": {
-            "type": "boolean",
-            "description": "Whether there is any anomaly in the entire current window.",
-        },
         "anomalous_spans": {
             "type": "array",
             "items": {
                 "type": "array",
                 "items": {"type": "integer"},
             },
-            "description": "A 2D array of anomalous point index intervals, e.g., [[10, 15], [99, 103]]. Indices must strictly be in [0, 119]. Empty array [] if no anomaly.",
+            "description": "A 2D array of anomalous dense-window point intervals, e.g., [[10, 15], [99, 103]]. Indices must strictly be in [0, 119]. Empty array [] if no anomaly.",
         },
     },
     "required": [
         "analysis_rationale",
         "inferred_anomaly_types",
         "used_tools_summary",
-        "window_has_anomaly",
         "anomalous_spans",
     ],
 }
@@ -222,15 +243,21 @@ def _normalize_predicted_spans(
             warnings.append(f"span[{idx}] is outside the valid window range and is discarded: {span}")
             continue
 
-        if (clipped_right - clipped_left + 1) < 3:
-            warnings.append(
-                f"span[{idx}] is shorter than 3 points and is discarded: [{clipped_left}, {clipped_right}]"
-            )
-            continue
-
         valid_spans.append([clipped_left, clipped_right])
 
-    return valid_spans, warnings
+    if not valid_spans:
+        return [], warnings
+
+    valid_spans.sort(key=lambda x: (x[0], x[1]))
+    merged: List[List[int]] = [valid_spans[0]]
+    for left, right in valid_spans[1:]:
+        prev = merged[-1]
+        if left <= prev[1] + 1:
+            prev[1] = max(prev[1], right)
+        else:
+            merged.append([left, right])
+
+    return merged, warnings
 
 
 def _try_extract_preprocessed_window(
@@ -334,7 +361,6 @@ def _try_parse_final_verdict_from_content(content: Any) -> Optional[Dict[str, An
             "analysis_rationale",
             "inferred_anomaly_types",
             "used_tools_summary",
-            "window_has_anomaly",
             "anomalous_spans",
         }
         if required.issubset(set(parsed.keys())):
@@ -347,6 +373,190 @@ def _parse_int_csv(raw: str) -> List[int]:
     if not raw:
         return []
     return [int(x.strip()) for x in raw.split(",") if x.strip()]
+
+
+def _resolve_kpi_csv_path() -> Path:
+    kpi_root = Path(os.getenv("KPI_DATA_ROOT", str(DEFAULT_KPI_ROOT))).resolve()
+    csv_override = os.getenv("KPI_CSV_PATH", "").strip()
+
+    if csv_override:
+        csv_path = Path(csv_override).resolve()
+    else:
+        kpi_id = os.getenv("KPI_ID", "").strip()
+        if not kpi_id:
+            raise ValueError("请通过 KPI_CSV_PATH 或 KPI_ID 指定要运行的单个 KPI CSV。")
+
+        date_str = os.getenv("KPI_DATE", "").strip() or DEFAULT_KPI_CASES.get(kpi_id, "")
+        if not date_str:
+            raise ValueError(f"KPI_ID={kpi_id} 未配置默认异常日，请显式提供 KPI_DATE。")
+
+        csv_path = (kpi_root / kpi_id / f"{date_str}.csv").resolve()
+
+    if csv_path.suffix.lower() != ".csv":
+        raise ValueError(f"KPI_CSV_PATH 必须指向单个 CSV 文件: {csv_path}")
+
+    if kpi_root != csv_path and kpi_root not in csv_path.parents:
+        raise ValueError(f"KPI CSV 只允许从 {kpi_root} 下读取，当前路径非法: {csv_path}")
+
+    if not csv_path.exists():
+        raise FileNotFoundError(f"找不到 KPI CSV 文件: {csv_path}")
+
+    return csv_path
+
+
+def _load_single_kpi_day_csv(csv_path: Path) -> Dict[str, Any]:
+    rows: List[Dict[str, str]] = []
+    with csv_path.open("r", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        fieldnames = reader.fieldnames or []
+        required = {"timestamp", "value", "label", "KPI ID"}
+        if not required.issubset(set(fieldnames)):
+            raise ValueError(f"CSV 列不完整: required={sorted(required)}, actual={fieldnames}")
+        for row in reader:
+            rows.append(row)
+
+    if not rows:
+        raise ValueError(f"CSV 为空: {csv_path}")
+
+    parsed_rows: List[Tuple[int, float, int, str]] = []
+    for idx, row in enumerate(rows):
+        try:
+            ts_sec = int(row["timestamp"])
+            value = float(row["value"])
+            label = int(float(row["label"]))
+            kpi_id = str(row["KPI ID"]).strip()
+        except Exception as exc:
+            raise ValueError(f"CSV 第 {idx + 2} 行解析失败: {exc}") from exc
+        if label not in {0, 1}:
+            raise ValueError(f"CSV 第 {idx + 2} 行 label 非 0/1: {label}")
+        parsed_rows.append((ts_sec, value, label, kpi_id))
+
+    parsed_rows.sort(key=lambda x: x[0])
+
+    timestamps_sec = [row[0] for row in parsed_rows]
+    if len(set(timestamps_sec)) != len(timestamps_sec):
+        raise ValueError(f"CSV 中存在重复 timestamp，当前版本不接受: {csv_path}")
+
+    kpi_ids = {row[3] for row in parsed_rows}
+    if len(kpi_ids) != 1:
+        raise ValueError(f"CSV 中包含多个 KPI ID: {sorted(kpi_ids)}")
+
+    return {
+        "kpi_id": parsed_rows[0][3],
+        "timestamps_sec": np.asarray(timestamps_sec, dtype=np.int64),
+        "values": np.asarray([row[1] for row in parsed_rows], dtype=float).reshape(-1, 1),
+        "labels": np.asarray([row[2] for row in parsed_rows], dtype=np.int32),
+        "csv_path": str(csv_path),
+        "date_str": csv_path.stem,
+    }
+
+
+def _densify_single_kpi_day(day_obj: Dict[str, Any]) -> Dict[str, Any]:
+    timestamps_sec = np.asarray(day_obj["timestamps_sec"], dtype=np.int64).reshape(-1)
+    values = np.asarray(day_obj["values"], dtype=float).reshape(-1, 1)
+    labels = np.asarray(day_obj["labels"], dtype=np.int32).reshape(-1)
+
+    if timestamps_sec.shape[0] != values.shape[0] or timestamps_sec.shape[0] != labels.shape[0]:
+        raise ValueError("timestamp/value/label 长度不一致。")
+
+    day_start_sec = int(timestamps_sec.min())
+    dense_timestamps_sec = np.arange(
+        day_start_sec,
+        day_start_sec + DEFAULT_KPI_DAY_POINTS * DEFAULT_KPI_INTERVAL_SEC,
+        DEFAULT_KPI_INTERVAL_SEC,
+        dtype=np.int64,
+    )
+
+    dense_values = np.full((DEFAULT_KPI_DAY_POINTS, 1), np.nan, dtype=float)
+    dense_labels = np.zeros((DEFAULT_KPI_DAY_POINTS,), dtype=np.int32)
+    observed_mask = np.zeros((DEFAULT_KPI_DAY_POINTS,), dtype=np.int32)
+
+    dense_lookup = {int(ts): idx for idx, ts in enumerate(dense_timestamps_sec.tolist())}
+    for ts_sec, value, label in zip(timestamps_sec.tolist(), values[:, 0].tolist(), labels.tolist()):
+        if ts_sec not in dense_lookup:
+            raise ValueError(f"timestamp 超出当前自然日 1440 点时间轴: {ts_sec}")
+        dense_idx = dense_lookup[ts_sec]
+        dense_values[dense_idx, 0] = float(value)
+        dense_labels[dense_idx] = int(label)
+        observed_mask[dense_idx] = 1
+
+    unknown_mask = 1 - observed_mask
+    timestamps_ms = (dense_timestamps_sec * 1000).astype(np.int64)
+
+    return {
+        **day_obj,
+        "day_start_sec": day_start_sec,
+        "timestamps_ms_dense": timestamps_ms,
+        "values_dense": dense_values,
+        "labels_dense": dense_labels,
+        "observed_mask_dense": observed_mask,
+        "unknown_mask_dense": unknown_mask,
+        "missing_points": int(np.sum(unknown_mask)),
+        "observed_points": int(np.sum(observed_mask)),
+        "positive_points_observed_raw": int(np.sum(labels)),
+    }
+
+
+def _spans_to_binary(spans: List[List[int]], length: int) -> np.ndarray:
+    arr = np.zeros((length,), dtype=np.int32)
+    for span in spans:
+        if not isinstance(span, list) or len(span) < 2:
+            continue
+        left = max(0, int(span[0]))
+        right = min(length - 1, int(span[1]))
+        if left <= right:
+            arr[left : right + 1] = 1
+    return arr
+
+
+def _apply_observed_run_rule(
+    labels_dense: np.ndarray,
+    observed_mask_dense: np.ndarray,
+    min_run_points: int = WINDOW_GT_MIN_CONTIGUOUS_POINTS,
+) -> np.ndarray:
+    labels_arr = np.asarray(labels_dense, dtype=np.int32).reshape(-1)
+    observed_arr = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1)
+    if labels_arr.shape != observed_arr.shape:
+        raise ValueError("labels_dense 与 observed_mask_dense 长度不一致。")
+
+    out = np.zeros_like(labels_arr, dtype=np.int32)
+    current_run: List[int] = []
+    for idx, is_observed in enumerate(observed_arr.tolist()):
+        if int(is_observed) != 1:
+            continue
+
+        if int(labels_arr[idx]) == 1:
+            current_run.append(idx)
+        else:
+            if len(current_run) >= min_run_points:
+                out[current_run] = 1
+            current_run = []
+
+    if len(current_run) >= min_run_points:
+        out[current_run] = 1
+
+    return out
+
+
+def _compute_masked_point_confusion_summary(
+    pred_labels_dense: np.ndarray,
+    gt_labels_dense: np.ndarray,
+    eval_mask_dense: np.ndarray,
+) -> Dict[str, int]:
+    pred = np.asarray(pred_labels_dense, dtype=np.int32).reshape(-1)
+    gt = np.asarray(gt_labels_dense, dtype=np.int32).reshape(-1)
+    mask = np.asarray(eval_mask_dense, dtype=np.int32).reshape(-1)
+    if pred.shape != gt.shape or pred.shape != mask.shape:
+        raise ValueError("pred/gt/mask 长度不一致。")
+
+    valid = mask == 1
+    summary = _new_confusion_summary()
+    summary["ignored_unknown"] = int(np.sum(~valid))
+    summary["tp"] = int(np.sum((pred == 1) & (gt == 1) & valid))
+    summary["fp"] = int(np.sum((pred == 1) & (gt == 0) & valid))
+    summary["fn"] = int(np.sum((pred == 0) & (gt == 1) & valid))
+    summary["tn"] = int(np.sum((pred == 0) & (gt == 0) & valid))
+    return summary
 
 
 def _new_confusion_summary() -> Dict[str, int]:
@@ -559,7 +769,7 @@ class QwenMCPAgentRunner:
             current_X_window = np.asarray(X_window, dtype=float).copy()
             current_ts_window = list(ts_window) if ts_window is not None else None
 
-            current_std = float(np.std(X_window[:, 0]))
+            current_std = float(np.nanstd(X_window[:, 0]))
             if current_std <= DEFAULT_FLATLINE_STD_THRESHOLD:
                 print(
                     f"   [System] 🛡️ Zero-Variance Short-Circuit Triggered: Flatline or micro-noise detected "
@@ -577,7 +787,6 @@ class QwenMCPAgentRunner:
                     "analysis_rationale": "System Auto-Verdict: Near-zero variance flatline detected. No temporal dynamics available for anomaly detection.",
                     "inferred_anomaly_types": [],
                     "used_tools_summary": ["system_variance_short_circuit"],
-                    "window_has_anomaly": False,
                     "anomalous_spans": [],
                 }
 
@@ -595,19 +804,23 @@ class QwenMCPAgentRunner:
                 )
                 continue
 
-            valid_dims = [d for d in range(N) if np.std(X_window[:, d]) > 1e-8]
-            diff_stds = [np.std(np.diff(X_window[:, d])) for d in range(N)]
+            valid_dims = [d for d in range(N) if float(np.nanstd(X_window[:, d])) > 1e-8]
+            diff_stds = [float(np.nanstd(np.diff(X_window[:, d]))) for d in range(N)]
             diff_std_mean = float(np.mean(diff_stds)) if diff_stds else 0.0
+            missing_points = int(np.sum(~np.isfinite(X_window[:, 0])))
+            missing_ratio = float(missing_points / max(1, X_window.shape[0]))
 
             summary = (
-                f"### Window Data Profile (Machine: {target_machine}, Window Index: {current_window_idx}, "
+                f"### Window Data Profile (Series: {target_machine}, Window Index: {current_window_idx}, "
                 f"Single Dimension: {target_dim_display})\n"
             )
             summary += f"- Data shape: [{end - start} points x 1 dims]\n"
             summary += f"- Valid dimensions (std > 1e-8): {len(valid_dims)}\n"
             summary += f"- Mean of diff-std (volatility): {diff_std_mean:.4f}\n\n"
+            summary += f"- Missing placeholder points: {missing_points}\n"
+            summary += f"- Missing ratio: {missing_ratio:.4f}\n\n"
             summary += "### Raw Data Matrix (Univariate)\n"
-            summary += "Below is the exact time-series data for this univariate window. Please analyze correlations and temporal continuity.\n"
+            summary += "Below is the exact time-series data for this univariate window. NaN means an unknown placeholder point introduced during time-axis densification.\n"
             summary += "```json\n"
             summary += str(np.round(X_window, 3).tolist())
             summary += "\n```\n"
@@ -715,7 +928,6 @@ class QwenMCPAgentRunner:
                         "analysis_rationale": f"Window-level runtime failure: LLM API connection or completion error: {llm_call_fatal_error}",
                         "inferred_anomaly_types": [],
                         "used_tools_summary": ["runtime_error_llm_api"],
-                        "window_has_anomaly": False,
                         "anomalous_spans": [],
                         "runtime_error": llm_call_fatal_error or "unknown_llm_api_error",
                     }
@@ -924,6 +1136,244 @@ class QwenMCPAgentRunner:
 
     async def close(self) -> None:
         await self.exit_stack.aclose()
+
+
+async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
+    csv_path = _resolve_kpi_csv_path()
+    log_dir = Path(os.getenv("KPI_RUN_LOG_DIR", str(DEFAULT_LOG_ROOT)))
+    log_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_day = _load_single_kpi_day_csv(csv_path)
+    dense_day = _densify_single_kpi_day(raw_day)
+
+    kpi_id = str(dense_day["kpi_id"])
+    date_str = str(dense_day["date_str"])
+    values_dense = np.asarray(dense_day["values_dense"], dtype=float)
+    labels_dense_raw = np.asarray(dense_day["labels_dense"], dtype=np.int32)
+    observed_mask_dense = np.asarray(dense_day["observed_mask_dense"], dtype=np.int32)
+    unknown_mask_dense = np.asarray(dense_day["unknown_mask_dense"], dtype=np.int32)
+    timestamps_ms_dense = [int(x) for x in np.asarray(dense_day["timestamps_ms_dense"], dtype=np.int64).tolist()]
+    labels_dense_masked = _apply_observed_run_rule(
+        labels_dense_raw,
+        observed_mask_dense,
+        min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
+    )
+
+    total_points = int(values_dense.shape[0])
+    num_complete_windows = total_points // DEFAULT_WINDOW_POINTS
+    usable_points = num_complete_windows * DEFAULT_WINDOW_POINTS
+    if num_complete_windows <= 0:
+        raise ValueError(f"单日 KPI 点数不足以形成一个完整窗口: total_points={total_points}")
+    if usable_points != total_points:
+        values_dense = values_dense[:usable_points]
+        labels_dense_raw = labels_dense_raw[:usable_points]
+        labels_dense_masked = labels_dense_masked[:usable_points]
+        observed_mask_dense = observed_mask_dense[:usable_points]
+        unknown_mask_dense = unknown_mask_dense[:usable_points]
+        timestamps_ms_dense = timestamps_ms_dense[:usable_points]
+
+    batch_summary: Dict[str, Any] = {
+        "dataset_mode": "kpi_single_csv",
+        "csv_path": str(csv_path),
+        "kpi_id": kpi_id,
+        "date": date_str,
+        "window_points": int(DEFAULT_WINDOW_POINTS),
+        "step_points": int(DEFAULT_WINDOW_POINTS),
+        "num_complete_windows": int(num_complete_windows),
+        "observed_points": int(np.sum(observed_mask_dense)),
+        "missing_points": int(np.sum(unknown_mask_dense)),
+        "positive_points_observed_raw": int(np.sum(labels_dense_raw)),
+        "positive_points_masked_gt": int(np.sum(labels_dense_masked)),
+        "total_windows_processed": 0,
+        "total_latency_ms": 0.0,
+        "total_token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        "point_confusion_summary": _new_confusion_summary(),
+        "point_metrics": {},
+        "windows_results": [],
+    }
+
+    print("\n" + "#" * 100)
+    print("KPI Single-CSV Experiment Mode")
+    print(f"KPI ID             : {kpi_id}")
+    print(f"Date               : {date_str}")
+    print(f"CSV Path           : {csv_path}")
+    print(f"Window / Step      : {DEFAULT_WINDOW_POINTS} / {DEFAULT_WINDOW_POINTS}")
+    print(f"Observed / Missing : {batch_summary['observed_points']} / {batch_summary['missing_points']}")
+    print(f"Raw Positive Points: {batch_summary['positive_points_observed_raw']}")
+    print("#" * 100)
+
+    session_start_time = time.perf_counter()
+
+    for window_idx in range(num_complete_windows):
+        start_pt = window_idx * DEFAULT_WINDOW_POINTS
+        end_pt = start_pt + DEFAULT_WINDOW_POINTS
+        print(
+            "\n"
+            + _build_progress_line(
+                processed_pairs=window_idx,
+                total_pairs=num_complete_windows,
+                dim_done=window_idx,
+                dim_total=num_complete_windows,
+                machine_name=kpi_id,
+                dim_1based=1,
+                session_start_time=session_start_time,
+            )
+        )
+        print(f"KPI Window {window_idx + 1}/{num_complete_windows} -> point_range=[{start_pt}, {end_pt})")
+
+        data_matrix_1d = values_dense[start_pt:end_pt]
+        gt_label_window = labels_dense_masked[start_pt:end_pt].astype(np.int32)
+        observed_mask_window = observed_mask_dense[start_pt:end_pt].astype(np.int32)
+        unknown_mask_window = unknown_mask_dense[start_pt:end_pt].astype(np.int32)
+        timestamps_ms_window = timestamps_ms_dense[start_pt:end_pt]
+
+        try:
+            result = await runner.run_sequential_state_machine(
+                data_matrix_1d,
+                timestamps_ms_window,
+                {
+                    "window_points": DEFAULT_WINDOW_POINTS,
+                    "step_points": DEFAULT_WINDOW_POINTS,
+                    "max_turns": 5,
+                    "target_machine": kpi_id,
+                    "target_dim": 0,
+                    "target_dim_display": "value",
+                    "window_idx_offset": window_idx,
+                },
+            )
+        except Exception as exc:
+            result = {
+                "cycles": [
+                    {
+                        "cycle_idx": window_idx,
+                        "span": {"start": 0, "end": DEFAULT_WINDOW_POINTS},
+                        "agent_result": {
+                            "final_verdict": {
+                                "analysis_rationale": f"Window-level runtime failure in client: {exc}",
+                                "inferred_anomaly_types": [],
+                                "used_tools_summary": ["runtime_error_client"],
+                                "anomalous_spans": [],
+                                "runtime_error": str(exc),
+                            },
+                            "run_log_trace": [
+                                {
+                                    "stage": "runtime_error",
+                                    "turn": 0,
+                                    "llm_content_rationale": "",
+                                    "tool_name": None,
+                                    "tool_arguments": None,
+                                    "tool_result": None,
+                                    "error": str(exc),
+                                    "latency_ms": 0.0,
+                                }
+                            ],
+                            "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                            "latency_ms": 0.0,
+                        },
+                    }
+                ],
+                "full_run_runtime_ms": 0.0,
+            }
+
+        cycles = result.get("cycles", [])
+        cycle = cycles[0] if cycles else {
+            "cycle_idx": window_idx,
+            "span": {"start": 0, "end": DEFAULT_WINDOW_POINTS},
+            "agent_result": {
+                "final_verdict": {
+                    "analysis_rationale": "No cycle returned from runner.",
+                    "inferred_anomaly_types": [],
+                    "used_tools_summary": ["runtime_error_no_cycle"],
+                    "anomalous_spans": [],
+                    "runtime_error": "no_cycle_returned",
+                },
+                "run_log_trace": [],
+                "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                "latency_ms": 0.0,
+            },
+        }
+
+        agent_result = cycle.get("agent_result", {}) or {}
+        verdict = agent_result.get("final_verdict", {}) or {}
+        raw_spans = verdict.get("anomalous_spans", [])
+        valid_spans, span_warnings = _normalize_predicted_spans(raw_spans, window_points=DEFAULT_WINDOW_POINTS)
+        pred_label_dense_raw = _spans_to_binary(valid_spans, DEFAULT_WINDOW_POINTS)
+        pred_label_window = _apply_observed_run_rule(
+            pred_label_dense_raw,
+            observed_mask_window,
+            min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
+        )
+        point_confusion = _compute_masked_point_confusion_summary(
+            pred_label_window,
+            gt_label_window,
+            observed_mask_window,
+        )
+        point_metrics = _compute_metrics(point_confusion)
+
+        token_usage = agent_result.get("token_usage", {}) or {}
+        trace = agent_result.get("run_log_trace", []) or []
+        tools_called = [t.get("tool_name") for t in trace if isinstance(t, dict) and t.get("stage") == "agent_call"]
+
+        window_result = {
+            "kpi_id": kpi_id,
+            "date": date_str,
+            "target_window_idx": int(window_idx),
+            "window_range": [int(start_pt), int(end_pt)],
+            "window_timestamp_range_ms": [int(timestamps_ms_window[0]), int(timestamps_ms_window[-1])],
+            "observed_points": int(np.sum(observed_mask_window)),
+            "missing_points": int(np.sum(unknown_mask_window)),
+            "latency_ms": float(agent_result.get("latency_ms", 0.0)),
+            "token_usage": token_usage,
+            "tools_called": tools_called,
+            "llm_prediction": {
+                "anomalous_spans": valid_spans,
+                "predicted_positive_indices": np.where(pred_label_window == 1)[0].astype(int).tolist(),
+                "pred_label_1d": pred_label_window.astype(int).tolist(),
+                "span_warnings": span_warnings,
+                "analysis_rationale": verdict.get("analysis_rationale", "N/A"),
+                "inferred_anomaly_types": verdict.get("inferred_anomaly_types", []),
+                "used_tools_summary": verdict.get("used_tools_summary", []),
+                "runtime_error": verdict.get("runtime_error"),
+            },
+            "ground_truth": {
+                "positive_indices": np.where(gt_label_window == 1)[0].astype(int).tolist(),
+                "gt_label_1d": gt_label_window.astype(int).tolist(),
+                "eval_mask_1d": observed_mask_window.astype(int).tolist(),
+                "unknown_mask_1d": unknown_mask_window.astype(int).tolist(),
+            },
+            "point_confusion_summary": point_confusion,
+            "point_metrics": point_metrics,
+            "agent_trace_log": trace,
+        }
+
+        batch_summary["windows_results"].append(window_result)
+        batch_summary["total_windows_processed"] += 1
+        batch_summary["total_latency_ms"] += float(agent_result.get("latency_ms", 0.0))
+        _accumulate_token_usage(batch_summary["total_token_usage"], token_usage)
+        for key in ["tp", "fp", "fn", "tn", "ignored_unknown"]:
+            batch_summary["point_confusion_summary"][key] += int(point_confusion.get(key, 0))
+
+        print("----------------------------------------")
+        print(
+            f"KPI: {kpi_id} | Window {window_idx} | "
+            f"pred_points={int(np.sum(pred_label_window))} | gt_points={int(np.sum(gt_label_window))}"
+        )
+        print(f"[LLM] Spans: {valid_spans}")
+        if span_warnings:
+            print(f"[LLM] Span Warnings: {span_warnings}")
+        print(f"[GT ] Positive Indices: {window_result['ground_truth']['positive_indices']}")
+        print(f"[LLM] Positive Indices: {window_result['llm_prediction']['predicted_positive_indices']}")
+
+    batch_summary["point_metrics"] = _compute_metrics(batch_summary["point_confusion_summary"])
+    final_log_path = save_run_log(
+        batch_summary,
+        log_dir=str(log_dir),
+        prefix=f"run_kpi_{kpi_id}_{date_str}",
+    )
+
+    print("\nPoint-Level Confusion Summary:", batch_summary["point_confusion_summary"])
+    print("Point-Level Metrics:", batch_summary["point_metrics"])
+    print(f"Experiment completed. Log saved to: {final_log_path}")
 
 
 
@@ -1207,6 +1657,13 @@ async def main() -> None:
     try:
         await runner.connect_mcp()
         print("✅ Connected: LLM Agent + MCP Toolbox")
+
+        dataset_mode = os.getenv("EXPERIMENT_DATASET", "kpi").strip().lower()
+        if dataset_mode == "kpi":
+            await _run_single_kpi_csv_experiment(runner)
+            return
+        if dataset_mode != "smd":
+            raise ValueError(f"不支持的 EXPERIMENT_DATASET: {dataset_mode}")
 
         machine_name = os.getenv("SMD_MACHINE_NAME", "machine-2-2").strip()
         smd_root = Path(os.getenv("SMD_SMD_ROOT", str(DEFAULT_SMD_ROOT)))
