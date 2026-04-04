@@ -27,7 +27,7 @@ from mcp_server.tools.preprocess.interpolate import pre_resample as _LOCAL_PRE_R
 PROMPT_PATH = Path(__file__).resolve().parent / "mcp_server" / "prompts" / "agent_mcp_anomaly_detection.md"
 
 BASE_URL = "https://api.chatanywhere.tech/v1"
-MODEL = "gpt-5-mini"
+MODEL = "gpt-4.1"
 DEFAULT_FLATLINE_STD_THRESHOLD = float(os.getenv("SMD_FLATLINE_STD_THRESHOLD", "1e-4"))
 DEFAULT_SMD_ROOT = Path(r"D:\AIOps\CSTCloudOps\datasets-main\MTS\SMD")
 DEFAULT_KPI_ROOT = Path(r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s")
@@ -986,6 +986,11 @@ class QwenMCPAgentRunner:
             preprocess_context_policy = initial_preprocess_context_policy
             manual_data_override_attempts = 0
             tool_failure_count = 0
+            protocol_violation_count = 0
+            protocol_violation_reason: Optional[str] = None
+            verdict_submitted = False
+            verdict_source: Optional[str] = None
+            incomplete_verdict_reason: Optional[str] = None
 
             current_std = float(np.nanstd(X_window[:, 0]))
             if current_std <= DEFAULT_FLATLINE_STD_THRESHOLD:
@@ -1014,6 +1019,9 @@ class QwenMCPAgentRunner:
                         "span": {"start": start, "end": end},
                         "agent_result": {
                             "final_verdict": final_verdict,
+                            "verdict_submitted": True,
+                            "verdict_source": "system_bypass",
+                            "incomplete_verdict_reason": None,
                             "run_log_trace": [{"stage": "system_bypass", "note": "Micro-noise flatline intercepted"}],
                             "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
                             "final_data_state": {
@@ -1028,6 +1036,8 @@ class QwenMCPAgentRunner:
                                 "client_preprocessing_error": client_preprocessing_error,
                                 "client_preprocessing_latency_ms": float(client_preprocessing_latency_ms),
                                 "client_preprocess_note": client_preprocess_note,
+                                "protocol_violation_count": int(protocol_violation_count),
+                                "protocol_violation_reason": protocol_violation_reason,
                                 "tool_failure_count": 0,
                                 "manual_data_override_attempts": 0,
                             },
@@ -1284,11 +1294,41 @@ class QwenMCPAgentRunner:
                         turn_trace["tool_arguments"] = copy.deepcopy(parsed_verdict)
                         run_log_trace.append(turn_trace)
                         final_verdict = parsed_verdict
+                        verdict_submitted = True
+                        verdict_source = "recovered_from_content"
+                        incomplete_verdict_reason = None
                         break
 
                     print("   [Agent] ⚠️ LLM stopped issuing tool calls without submitting verdict.")
                     turn_trace["llm_content_rationale"] = msg.content or ""
+                    turn_trace["error"] = "no_tool_call_no_final_verdict"
                     run_log_trace.append(turn_trace)
+                    if turn < max_turns - 1:
+                        print("   [Agent] LLM stopped issuing tool calls without submitting verdict. Forcing protocol recovery.")
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": (
+                                    "System Protocol Warning: Plain text is not a valid termination action in this environment. "
+                                    "You must continue the state machine by calling exactly one tool. "
+                                    "If you have enough evidence, call 'submit_final_verdict'. Otherwise call one detector or classifier tool."
+                                ),
+                            }
+                        )
+                        continue
+
+                    print("   [Agent] Final turn ended without any valid tool call or final verdict.")
+                    incomplete_verdict_reason = "llm_stopped_without_tool_call_or_final_verdict"
+                    final_verdict = {
+                        "analysis_rationale": (
+                            "Window excluded because the LLM stopped issuing tool calls and did not submit a valid final verdict "
+                            "within the allowed turns."
+                        ),
+                        "inferred_anomaly_types": [],
+                        "used_tools_summary": ["incomplete_verdict"],
+                        "anomalous_spans": [],
+                        "incomplete_verdict": incomplete_verdict_reason,
+                    }
                     break
 
                 if len(tool_calls) > 1:
@@ -1322,6 +1362,9 @@ class QwenMCPAgentRunner:
                     turn_trace["tool_arguments"] = _summarize_tool_arguments_for_trace(copy.deepcopy(args))
                     print(f"   [Agent Turn {turn + 1}] ✅ Evidence gathered, submitting final verdict!")
                     final_verdict = args
+                    verdict_submitted = True
+                    verdict_source = "submit_final_verdict"
+                    incomplete_verdict_reason = None
                     run_log_trace.append(turn_trace)
                     break
 
@@ -1337,17 +1380,29 @@ class QwenMCPAgentRunner:
                     client_owned_fields = [k for k in ["X", "values", "timestamps_ms", "target_timestamps_ms"] if k in args]
                     if client_owned_fields:
                         manual_data_override_attempts += 1
-                        messages.append(
-                            {
-                                "role": "system",
-                                "content": (
-                                    f"System Notice: Client-owned data fields {client_owned_fields} were ignored. "
-                                    "You may not manually rewrite raw series values or timestamps. Only choose tools and non-data parameters."
-                                ),
-                            }
+                        protocol_violation_count += 1
+                        protocol_violation_reason = (
+                            f"LLM attempted to override client-owned fields {client_owned_fields} "
+                            f"while calling tool '{func_name}'."
                         )
-                        for field in client_owned_fields:
-                            args.pop(field, None)
+                        turn_trace["client_ignored_owned_fields"] = client_owned_fields
+                        turn_trace["tool_arguments"] = _summarize_tool_arguments_for_trace(copy.deepcopy(args))
+                        turn_trace["tool_result"] = {"protocol_violation": protocol_violation_reason}
+                        turn_trace["error"] = protocol_violation_reason
+                        run_log_trace.append(turn_trace)
+                        print(f"   [Agent] Protocol violation intercepted: {protocol_violation_reason}")
+                        final_verdict = {
+                            "analysis_rationale": (
+                                "Window attempt aborted because the LLM tried to override client-owned data arrays or timestamps. "
+                                "This attempt is excluded and should be retried from a fresh state."
+                            ),
+                            "inferred_anomaly_types": [],
+                            "used_tools_summary": ["protocol_violation_client_owned_fields"],
+                            "anomalous_spans": [],
+                            "protocol_violation": protocol_violation_reason,
+                        }
+                        incomplete_verdict_reason = None
+                        break
                     turn_trace["client_ignored_owned_fields"] = client_owned_fields
 
                     if func_name == "extract_features_basic":
@@ -1483,12 +1538,32 @@ class QwenMCPAgentRunner:
                     }
                 )
 
+            if (
+                not verdict_submitted
+                and protocol_violation_reason is None
+                and not (isinstance(final_verdict, dict) and final_verdict.get("runtime_error"))
+                and incomplete_verdict_reason is None
+            ):
+                incomplete_verdict_reason = "max_turns_reached_without_valid_final_verdict"
+                final_verdict = {
+                    "analysis_rationale": (
+                        "Window excluded because the state machine exhausted the allowed turns without receiving a valid final verdict."
+                    ),
+                    "inferred_anomaly_types": [],
+                    "used_tools_summary": ["incomplete_verdict"],
+                    "anomalous_spans": [],
+                    "incomplete_verdict": incomplete_verdict_reason,
+                }
+
             cycles.append(
                 {
                     "cycle_idx": current_window_idx,
                     "span": {"start": start, "end": end},
                     "agent_result": {
                         "final_verdict": final_verdict,
+                        "verdict_submitted": bool(verdict_submitted),
+                        "verdict_source": verdict_source,
+                        "incomplete_verdict_reason": incomplete_verdict_reason,
                         "run_log_trace": run_log_trace,
                         "token_usage": token_usage,
                         "final_data_state": {
@@ -1503,6 +1578,8 @@ class QwenMCPAgentRunner:
                             "client_preprocessing_error": client_preprocessing_error,
                             "client_preprocessing_latency_ms": float(client_preprocessing_latency_ms),
                             "client_preprocess_note": client_preprocess_note,
+                            "protocol_violation_count": int(protocol_violation_count),
+                            "protocol_violation_reason": protocol_violation_reason,
                             "tool_failure_count": int(tool_failure_count),
                             "manual_data_override_attempts": int(manual_data_override_attempts),
                         },
@@ -1580,6 +1657,8 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             "client_preprocessing_error": client_preprocessing_error,
             "client_preprocessing_latency_ms": float(client_preprocessing_latency_ms),
             "client_preprocess_note": str(client_preprocess_note),
+            "protocol_violation_count": 0,
+            "protocol_violation_reason": None,
             "tool_failure_count": 0,
             "manual_data_override_attempts": 0,
         }
@@ -1604,6 +1683,9 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                             "anomalous_spans": [],
                             "runtime_error": str(runtime_error),
                         },
+                        "verdict_submitted": False,
+                        "verdict_source": None,
+                        "incomplete_verdict_reason": None,
                         "run_log_trace": [
                             {
                                 "stage": "runtime_error",
@@ -1638,10 +1720,17 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         "missing_points": int(np.sum(unknown_mask_dense)),
         "positive_points_observed_raw": int(np.sum(labels_dense_raw)),
         "positive_points_masked_gt": int(np.sum(labels_dense_masked)),
+        "evaluated_observed_points": 0,
+        "evaluated_observed_ratio": 0.0,
+        "evaluated_positive_points": 0,
+        "evaluated_positive_ratio": 0.0,
         "total_windows_processed": 0,
         "evaluated_windows": 0,
         "excluded_windows": 0,
+        "incomplete_verdict_windows": 0,
         "window_status_counts": {},
+        "excluded_reason_counts": {},
+        "run_valid_for_formal_eval": False,
         "total_latency_ms": 0.0,
         "total_token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
         "point_confusion_summary": _new_confusion_summary(),
@@ -1751,6 +1840,10 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     "inferred_anomaly_types": [],
                     "used_tools_summary": ["system_severe_gap_exclusion"],
                     "runtime_error": None,
+                    "verdict_submitted": False,
+                    "verdict_source": None,
+                    "incomplete_verdict_reason": None,
+                    "protocol_violation_reason": None,
                 },
                 "ground_truth": {
                     "positive_indices": np.where(gt_label_window == 1)[0].astype(int).tolist(),
@@ -1766,6 +1859,9 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             batch_summary["total_windows_processed"] += 1
             batch_summary["excluded_windows"] += 1
             batch_summary["window_status_counts"][eval_status] = int(batch_summary["window_status_counts"].get(eval_status, 0)) + 1
+            batch_summary["excluded_reason_counts"][eval_status] = int(
+                batch_summary["excluded_reason_counts"].get(eval_status, 0)
+            ) + 1
             print("----------------------------------------")
             print(
                 f"KPI: {kpi_id} | Window {window_idx} | Eval: {eval_status} | "
@@ -1863,6 +1959,10 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                         "inferred_anomaly_types": [],
                         "used_tools_summary": ["client_pre_resample_projection"],
                         "runtime_error": None,
+                        "verdict_submitted": False,
+                        "verdict_source": None,
+                        "incomplete_verdict_reason": None,
+                        "protocol_violation_reason": None,
                     },
                     "ground_truth": {
                         "positive_indices": np.where(gt_label_window == 1)[0].astype(int).tolist(),
@@ -1879,6 +1979,9 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                 batch_summary["excluded_windows"] += 1
                 batch_summary["total_latency_ms"] += float(client_preprocessing_latency_ms)
                 batch_summary["window_status_counts"][eval_status] = int(batch_summary["window_status_counts"].get(eval_status, 0)) + 1
+                batch_summary["excluded_reason_counts"][eval_status] = int(
+                    batch_summary["excluded_reason_counts"].get(eval_status, 0)
+                ) + 1
                 print("----------------------------------------")
                 print(
                     f"KPI: {kpi_id} | Window {window_idx} | Eval: {eval_status} | "
@@ -1955,12 +2058,27 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             current_verdict = current_agent_result.get("final_verdict", {}) or {}
             current_trace = current_agent_result.get("run_log_trace", []) or []
             current_token_usage = current_agent_result.get("token_usage", {}) or {}
+            current_verdict_submitted = bool(current_agent_result.get("verdict_submitted", False))
+            current_incomplete_verdict_reason = current_agent_result.get("incomplete_verdict_reason")
+            current_final_data_state = current_agent_result.get("final_data_state", {}) or {}
             current_tool_failure = _trace_has_tool_failure(current_trace)
             current_runtime_error = bool(isinstance(current_verdict, dict) and current_verdict.get("runtime_error"))
+            current_protocol_violation = bool(
+                int(current_final_data_state.get("protocol_violation_count", 0)) > 0
+                or current_final_data_state.get("protocol_violation_reason")
+            )
             current_attempt_status = (
                 "runtime_error"
                 if current_runtime_error
-                else ("tool_failure" if current_tool_failure else "completed")
+                else (
+                    "protocol_violation"
+                    if current_protocol_violation
+                    else (
+                        "incomplete_verdict"
+                        if not current_verdict_submitted
+                        else ("tool_failure" if current_tool_failure else "completed")
+                    )
+                )
             )
 
             window_attempt_summaries.append(
@@ -1968,6 +2086,11 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     "attempt_index": int(attempt_idx + 1),
                     "status": current_attempt_status,
                     "runtime_error": current_verdict.get("runtime_error"),
+                    "verdict_submitted": bool(current_verdict_submitted),
+                    "verdict_source": current_agent_result.get("verdict_source"),
+                    "incomplete_verdict_reason": current_incomplete_verdict_reason,
+                    "protocol_violation": bool(current_protocol_violation),
+                    "protocol_violation_reason": current_final_data_state.get("protocol_violation_reason"),
                     "tool_failure": bool(current_tool_failure),
                     "latency_ms": float(current_agent_result.get("latency_ms", 0.0)),
                     "token_usage": copy.deepcopy(current_token_usage),
@@ -1976,7 +2099,7 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
 
             last_result = current_result
             cycle = current_cycle
-            if not current_runtime_error:
+            if current_attempt_status == "completed":
                 break
 
         assert cycle is not None and last_result is not None
@@ -2001,13 +2124,24 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
 
         trace = agent_result.get("run_log_trace", []) or []
         tools_called = [t.get("tool_name") for t in trace if isinstance(t, dict) and t.get("stage") == "agent_call"]
+        verdict_submitted = bool(agent_result.get("verdict_submitted", False))
+        verdict_source = agent_result.get("verdict_source")
+        incomplete_verdict_reason = agent_result.get("incomplete_verdict_reason")
         runtime_error = bool(isinstance(verdict, dict) and verdict.get("runtime_error"))
         tool_failure = _trace_has_tool_failure(trace)
+        protocol_violation = bool(
+            int(final_data_state.get("protocol_violation_count", 0)) > 0
+            or final_data_state.get("protocol_violation_reason")
+        )
         postprocess_missing_points = int(
             final_data_state.get("postprocess_missing_points", int(np.sum(~np.isfinite(data_matrix_1d[:, 0]))))
         )
         if runtime_error:
             eval_status = "runtime_error_excluded"
+        elif protocol_violation:
+            eval_status = "protocol_violation_excluded"
+        elif not verdict_submitted:
+            eval_status = "incomplete_verdict_excluded"
         elif postprocess_missing_points > 0:
             eval_status = "preprocess_unresolved_missing_excluded"
         elif tool_failure:
@@ -2051,6 +2185,10 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                 "inferred_anomaly_types": verdict.get("inferred_anomaly_types", []),
                 "used_tools_summary": verdict.get("used_tools_summary", []),
                 "runtime_error": verdict.get("runtime_error"),
+                "verdict_submitted": bool(verdict_submitted),
+                "verdict_source": verdict_source,
+                "incomplete_verdict_reason": incomplete_verdict_reason,
+                "protocol_violation_reason": final_data_state.get("protocol_violation_reason"),
             },
             "ground_truth": {
                 "positive_indices": np.where(gt_label_window == 1)[0].astype(int).tolist(),
@@ -2068,6 +2206,12 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         batch_summary["total_latency_ms"] += float(window_total_latency_ms)
         _accumulate_token_usage(batch_summary["total_token_usage"], window_total_token_usage)
         batch_summary["window_status_counts"][eval_status] = int(batch_summary["window_status_counts"].get(eval_status, 0)) + 1
+        if eval_status != "evaluated":
+            batch_summary["excluded_reason_counts"][eval_status] = int(
+                batch_summary["excluded_reason_counts"].get(eval_status, 0)
+            ) + 1
+        if eval_status == "incomplete_verdict_excluded":
+            batch_summary["incomplete_verdict_windows"] += 1
         if eval_status == "evaluated" and point_confusion is not None:
             batch_summary["evaluated_windows"] += 1
             for key in ["tp", "fp", "fn", "tn", "ignored_unknown"]:
@@ -2087,6 +2231,35 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         print(f"[LLM] Positive Indices: {window_result['llm_prediction']['predicted_positive_indices']}")
 
     batch_summary["point_metrics"] = _compute_metrics(batch_summary["point_confusion_summary"])
+    evaluated_observed_points = int(
+        batch_summary["point_confusion_summary"]["tp"]
+        + batch_summary["point_confusion_summary"]["fp"]
+        + batch_summary["point_confusion_summary"]["fn"]
+        + batch_summary["point_confusion_summary"]["tn"]
+    )
+    evaluated_positive_points = int(
+        batch_summary["point_confusion_summary"]["tp"] + batch_summary["point_confusion_summary"]["fn"]
+    )
+    batch_summary["evaluated_observed_points"] = evaluated_observed_points
+    batch_summary["evaluated_observed_ratio"] = round(
+        float(evaluated_observed_points / max(1, batch_summary["observed_points"])),
+        6,
+    )
+    batch_summary["evaluated_positive_points"] = evaluated_positive_points
+    batch_summary["evaluated_positive_ratio"] = round(
+        float(evaluated_positive_points / max(1, batch_summary["positive_points_masked_gt"])),
+        6,
+    )
+    blocking_exclusion_statuses = [
+        "runtime_error_excluded",
+        "tool_failure_excluded",
+        "preprocess_unresolved_missing_excluded",
+        "incomplete_verdict_excluded",
+        "protocol_violation_excluded",
+    ]
+    batch_summary["run_valid_for_formal_eval"] = bool(
+        all(int(batch_summary["window_status_counts"].get(status, 0)) == 0 for status in blocking_exclusion_statuses)
+    )
     final_log_path = save_run_log(
         batch_summary,
         log_dir=str(log_dir),
@@ -2095,7 +2268,17 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
 
     print("\nPoint-Level Confusion Summary:", batch_summary["point_confusion_summary"])
     print("Point-Level Metrics:", batch_summary["point_metrics"])
+    print(
+        "Evaluated Coverage:",
+        {
+            "evaluated_windows": batch_summary["evaluated_windows"],
+            "evaluated_observed_ratio": batch_summary["evaluated_observed_ratio"],
+            "evaluated_positive_ratio": batch_summary["evaluated_positive_ratio"],
+            "run_valid_for_formal_eval": batch_summary["run_valid_for_formal_eval"],
+        },
+    )
     print("Window Status Counts:", batch_summary["window_status_counts"])
+    print("Excluded Reason Counts:", batch_summary["excluded_reason_counts"])
     print(f"Experiment completed. Log saved to: {final_log_path}")
 
 
@@ -2694,12 +2877,33 @@ async def main() -> None:
 
                 agent_result = cycle.get("agent_result", {}) or {}
                 verdict = agent_result.get("final_verdict", {}) or {}
+                trace = agent_result.get("run_log_trace", []) or []
+                final_data_state = agent_result.get("final_data_state", {}) or {}
+                verdict_submitted = bool(agent_result.get("verdict_submitted", False))
+                verdict_source = agent_result.get("verdict_source")
+                incomplete_verdict_reason = agent_result.get("incomplete_verdict_reason")
                 runtime_error = bool(isinstance(verdict, dict) and verdict.get("runtime_error"))
+                protocol_violation = bool(
+                    int(final_data_state.get("protocol_violation_count", 0)) > 0
+                    or final_data_state.get("protocol_violation_reason")
+                )
+                tool_failure = _trace_has_tool_failure(trace)
                 gt_spans = _filter_spans_by_min_len(_extract_spans(hard_label_matrix_1d), min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS)
                 has_gt_anomaly = bool(int(selected_dim_window_labels[window_idx, dim_0based]) == 1)
                 unknown_spans = _extract_spans(unknown_mask_1d)
                 unknown_points = int(np.sum(unknown_mask_1d))
-                eval_status = "ignored_unknown" if unknown_points > 0 else ("runtime_error_excluded" if runtime_error else "evaluated")
+                if unknown_points > 0:
+                    eval_status = "ignored_unknown"
+                elif runtime_error:
+                    eval_status = "runtime_error_excluded"
+                elif protocol_violation:
+                    eval_status = "protocol_violation_excluded"
+                elif not verdict_submitted:
+                    eval_status = "incomplete_verdict_excluded"
+                elif tool_failure:
+                    eval_status = "tool_failure_excluded"
+                else:
+                    eval_status = "evaluated"
 
                 raw_spans = verdict.get("anomalous_spans", [])
                 valid_spans, span_warnings = _normalize_predicted_spans(raw_spans, window_points=DEFAULT_WINDOW_POINTS)
@@ -2717,7 +2921,6 @@ async def main() -> None:
                         machine_window_trigger_dims[window_idx].append(dim_1based)
 
                 token_usage = agent_result.get("token_usage", {}) or {}
-                trace = agent_result.get("run_log_trace", []) or []
                 tools_called = [t.get("tool_name") for t in trace if isinstance(t, dict) and t.get("stage") == "agent_call"]
 
                 window_result = {
@@ -2740,6 +2943,10 @@ async def main() -> None:
                         "inferred_anomaly_types": verdict.get("inferred_anomaly_types", []),
                         "used_tools_summary": verdict.get("used_tools_summary", []),
                         "runtime_error": verdict.get("runtime_error"),
+                        "verdict_submitted": bool(verdict_submitted),
+                        "verdict_source": verdict_source,
+                        "incomplete_verdict_reason": incomplete_verdict_reason,
+                        "protocol_violation_reason": final_data_state.get("protocol_violation_reason"),
                     },
                     "ground_truth": {
                         "has_anomaly": has_gt_anomaly,

@@ -34,7 +34,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
 
 ## Decision Policy
 1. Prefer precision over over-reporting. Borderline evidence should default to no anomaly.
-2. Report only anomalous regions supported by tool evidence or unmistakable raw morphology.
+2. Formal anomalous spans should be supported by detector or classification tool evidence. Raw morphology may guide routing and explanation, but should not by itself create a reported span.
 3. Do not invent long spans merely because the head and tail of the window differ.
 4. A valid anomaly run must contain at least 3 anomalous OBSERVED points.
 5. Missing placeholder points do not count toward those 3 points, and they do not invalidate continuity across observed anomalous points.
