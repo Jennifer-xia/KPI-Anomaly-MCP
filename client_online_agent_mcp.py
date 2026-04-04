@@ -9,8 +9,10 @@ import re
 import sys
 import time
 from contextlib import AsyncExitStack
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import numpy as np
 from dotenv import load_dotenv
@@ -32,6 +34,7 @@ DEFAULT_PREPARED_LABEL_ROOT = Path(r"D:\AIOps\mcp")
 DEFAULT_LOG_ROOT = DEFAULT_PREPARED_LABEL_ROOT / "logs"
 DEFAULT_KPI_INTERVAL_SEC = 60
 DEFAULT_KPI_DAY_POINTS = 1440
+DEFAULT_KPI_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 DEFAULT_SELECTED_DIMS: Dict[str, List[int]] = {
     "machine-2-2": [12],
@@ -459,7 +462,11 @@ def _densify_single_kpi_day(day_obj: Dict[str, Any]) -> Dict[str, Any]:
     if timestamps_sec.shape[0] != values.shape[0] or timestamps_sec.shape[0] != labels.shape[0]:
         raise ValueError("timestamp/value/label 长度不一致。")
 
-    day_start_sec = int(timestamps_sec.min())
+    date_str = str(day_obj["date_str"])
+    try:
+        day_start_sec = int(datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=DEFAULT_KPI_TIMEZONE).timestamp())
+    except Exception as exc:
+        raise ValueError(f"无法从文件名解析自然日日期: {date_str}") from exc
     dense_timestamps_sec = np.arange(
         day_start_sec,
         day_start_sec + DEFAULT_KPI_DAY_POINTS * DEFAULT_KPI_INTERVAL_SEC,
