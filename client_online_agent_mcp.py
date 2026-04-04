@@ -810,6 +810,145 @@ def _count_observed_points_between(
     return int(np.sum(arr[left : right + 1] == 1))
 
 
+def _previous_observed_index(observed_mask_dense: np.ndarray, start_idx: int) -> Optional[int]:
+    arr = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1)
+    idx = int(start_idx)
+    while idx >= 0:
+        if int(arr[idx]) == 1:
+            return idx
+        idx -= 1
+    return None
+
+
+def _next_observed_index(observed_mask_dense: np.ndarray, start_idx: int) -> Optional[int]:
+    arr = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1)
+    idx = int(start_idx)
+    while idx < int(arr.shape[0]):
+        if int(arr[idx]) == 1:
+            return idx
+        idx += 1
+    return None
+
+
+def _estimate_observed_diff_scale(values_dense: np.ndarray, observed_mask_dense: np.ndarray) -> float:
+    values = np.asarray(values_dense, dtype=float).reshape(-1)
+    observed = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1) == 1
+    obs_values = values[observed & np.isfinite(values)]
+    if obs_values.size < 3:
+        return 1.0
+    diffs = np.abs(np.diff(obs_values))
+    finite_diffs = diffs[np.isfinite(diffs)]
+    if finite_diffs.size == 0:
+        return 1.0
+    scale = float(np.nanmedian(finite_diffs))
+    return max(scale, 1.0)
+
+
+def _infer_anchor_top_point(
+    span_decision: Dict[str, Any],
+    evidence_catalog: Dict[str, Any],
+) -> Optional[int]:
+    anchor_top_point = span_decision.get("anchor_top_point")
+    if anchor_top_point is not None:
+        try:
+            return int(anchor_top_point)
+        except Exception:
+            return None
+    anchor_span = span_decision.get("anchor_span")
+    if not isinstance(anchor_span, list) or len(anchor_span) < 2:
+        return None
+    anchor_key = _span_key(anchor_span)
+    for record in evidence_catalog.get("event_records", []):
+        if not isinstance(record, dict):
+            continue
+        span = record.get("span")
+        if not isinstance(span, list) or len(span) < 2:
+            continue
+        if _span_key(span) != anchor_key:
+            continue
+        top_point_index = record.get("top_point_index")
+        if top_point_index is None:
+            continue
+        try:
+            return int(top_point_index)
+        except Exception:
+            return None
+    return None
+
+
+def _apply_single_point_label_fill(
+    *,
+    final_spans: List[List[int]],
+    span_decisions: List[Dict[str, Any]],
+    values_window: np.ndarray,
+    observed_mask_window: np.ndarray,
+    evidence_catalog: Dict[str, Any],
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Tuple[List[List[int]], Dict[str, Any]]:
+    adjusted_spans = copy.deepcopy(final_spans)
+    decision_by_key = {
+        _span_key(item["reported_span"]): item
+        for item in span_decisions
+        if isinstance(item, dict) and isinstance(item.get("reported_span"), list) and len(item["reported_span"]) >= 2
+    }
+    values = np.asarray(values_window, dtype=float).reshape(-1)
+    observed = np.asarray(observed_mask_window, dtype=np.int32).reshape(-1)
+    diff_scale = _estimate_observed_diff_scale(values, observed)
+    jump_threshold = max(3.0 * diff_scale, 400.0)
+    recovery_threshold = max(2.5 * diff_scale, 400.0)
+
+    left_fill_points: List[int] = []
+    right_fill_points: List[int] = []
+
+    for span in adjusted_spans:
+        decision = decision_by_key.get(_span_key(span))
+        if not decision:
+            continue
+        basis_type = str(decision.get("basis_type", "")).strip()
+        if basis_type not in {"direct_evidence", "top_point_reconstruction"}:
+            continue
+
+        anchor_top_point = _infer_anchor_top_point(decision, evidence_catalog)
+
+        if basis_type == "direct_evidence" and anchor_top_point is not None and int(anchor_top_point) == int(span[0]):
+            prev_idx = _previous_observed_index(observed, int(span[0]) - 1)
+            if prev_idx is not None and np.isfinite(values[prev_idx]) and np.isfinite(values[int(span[0])]):
+                boundary_jump = abs(float(values[int(span[0])] - values[prev_idx]))
+                if boundary_jump >= jump_threshold:
+                    span[0] = int(prev_idx)
+                    left_fill_points.append(int(prev_idx))
+
+        if basis_type == "top_point_reconstruction" and anchor_top_point is not None and int(span[1]) >= int(anchor_top_point):
+            next_idx = _next_observed_index(observed, int(span[1]) + 1)
+            prev_idx = _previous_observed_index(observed, int(span[1]) - 1)
+            if (
+                next_idx is not None
+                and prev_idx is not None
+                and np.isfinite(values[next_idx])
+                and np.isfinite(values[int(span[1])])
+                and np.isfinite(values[prev_idx])
+            ):
+                step_into_edge = float(values[int(span[1])] - values[prev_idx])
+                step_out_of_edge = float(values[next_idx] - values[int(span[1])])
+                if (
+                    step_into_edge != 0.0
+                    and step_out_of_edge != 0.0
+                    and np.sign(step_into_edge) == np.sign(step_out_of_edge)
+                    and abs(step_out_of_edge) >= recovery_threshold
+                ):
+                    span[1] = int(next_idx)
+                    right_fill_points.append(int(next_idx))
+
+    normalized_spans, _warnings = _normalize_predicted_spans(adjusted_spans, window_points=window_points)
+    return normalized_spans, {
+        "applied": bool(left_fill_points or right_fill_points),
+        "left_fill_points": left_fill_points,
+        "right_fill_points": right_fill_points,
+        "jump_threshold": float(jump_threshold),
+        "recovery_threshold": float(recovery_threshold),
+    }
+
+
 def _validate_llm_span_alignment(
     *,
     verdict: Dict[str, Any],
@@ -2749,7 +2888,7 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         suppressed_evidence_spans = copy.deepcopy(
             alignment_validation.get("normalized_suppressed_evidence_spans", [])
         )
-        valid_spans = copy.deepcopy(alignment_validation.get("normalized_final_spans", []))
+        valid_spans_raw_verdict = copy.deepcopy(alignment_validation.get("normalized_final_spans", []))
         normalized_span_decisions = copy.deepcopy(
             alignment_validation.get("normalized_span_decisions", [])
         )
@@ -2761,7 +2900,15 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             observed_mask_window,
             min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
         )
-        pred_label_dense_raw = _spans_to_binary(valid_spans, DEFAULT_WINDOW_POINTS)
+        final_spans, single_point_fill_meta = _apply_single_point_label_fill(
+            final_spans=valid_spans_raw_verdict,
+            span_decisions=normalized_span_decisions,
+            values_window=data_matrix_1d,
+            observed_mask_window=observed_mask_window,
+            evidence_catalog=alignment_validation.get("tool_evidence_catalog", {}),
+            window_points=DEFAULT_WINDOW_POINTS,
+        )
+        pred_label_dense_raw = _spans_to_binary(final_spans, DEFAULT_WINDOW_POINTS)
         pred_label_window = _apply_observed_run_rule(
             pred_label_dense_raw,
             observed_mask_window,
@@ -2815,11 +2962,18 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             "llm_prediction": {
                 "evidence_spans": evidence_spans,
                 "suppressed_evidence_spans": suppressed_evidence_spans,
-                "anomalous_spans": valid_spans,
+                "anomalous_spans_raw_verdict": valid_spans_raw_verdict,
+                "anomalous_spans": final_spans,
                 "span_decisions": normalized_span_decisions,
+                "single_point_fill_meta": single_point_fill_meta,
                 "evidence_positive_indices": np.where(evidence_label_window == 1)[0].astype(int).tolist(),
                 "predicted_positive_indices": np.where(pred_label_window == 1)[0].astype(int).tolist(),
                 "pred_label_1d_evidence": evidence_label_window.astype(int).tolist(),
+                "pred_label_1d_final_before_single_point_fill": _apply_observed_run_rule(
+                    _spans_to_binary(valid_spans_raw_verdict, DEFAULT_WINDOW_POINTS),
+                    observed_mask_window,
+                    min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
+                ).astype(int).tolist(),
                 "pred_label_1d_final": pred_label_window.astype(int).tolist(),
                 "pred_label_1d": pred_label_window.astype(int).tolist(),
                 "span_warnings": span_warnings,
@@ -2869,7 +3023,7 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             f"KPI: {kpi_id} | Window {window_idx} | Eval: {eval_status} | "
             f"pred_points={int(np.sum(pred_label_window))} | gt_points={int(np.sum(gt_label_window))}"
         )
-        print(f"[LLM] Spans: {valid_spans}")
+        print(f"[LLM] Spans: {final_spans}")
         if span_warnings:
             print(f"[LLM] Span Warnings: {span_warnings}")
         print(f"[GT ] Positive Indices: {window_result['ground_truth']['positive_indices']}")

@@ -43,6 +43,8 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - Boundary suppression: If a short span touches the window boundary, has length <= 3 observed points, and only weak single-detector support exists without classifier or cross-detector confirmation, you should suppress it rather than report it.
    - Shoulder expansion: If a tool-supported core span is clearly embedded inside a broader abrupt drop-and-recovery or rise-and-recovery shape, and adjacent OBSERVED points remain directionally consistent with the same anchored anomaly, you should extend the final reported span by up to 1-2 OBSERVED points on each side.
    - Top-point reconstruction: If no formal evidence span exists but a detector returns an extremely strong top_point and nearby OBSERVED points form a consistent abnormal recovery fragment, you should reconstruct the full immediate abnormal fragment anchored to that top_point, not merely the smallest legal 3-point span.
+   - Do NOT use top-point reconstruction when the detector shows only one isolated extreme point and the neighboring points quickly return to the local normal band. In that case, prefer no reported span.
+   - Top-point reconstruction should be used only when at least two neighboring OBSERVED points around the anchor still show strong abnormal transition or recovery evidence relative to the local baseline.
 8. Every final reported span must have an explicit basis type:
    - `direct_evidence`
    - `shoulder_expansion`
