@@ -876,6 +876,103 @@ def _infer_anchor_top_point(
     return None
 
 
+def _apply_deterministic_boundary_suppression(
+    *,
+    evidence_spans: List[List[int]],
+    suppressed_evidence_spans: List[List[int]],
+    final_spans: List[List[int]],
+    span_decisions: List[Dict[str, Any]],
+    observed_mask_window: np.ndarray,
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Tuple[List[List[int]], List[List[int]], List[List[int]], List[Dict[str, Any]], Dict[str, Any]]:
+    observed = np.asarray(observed_mask_window, dtype=np.int32).reshape(-1)
+    evidence_spans_out = copy.deepcopy(evidence_spans)
+    suppressed_evidence_spans_out = copy.deepcopy(suppressed_evidence_spans)
+    final_spans_out = copy.deepcopy(final_spans)
+    suppressed_keys = set()
+    suppression_records: List[Dict[str, Any]] = []
+
+    evidence_keys = {_span_key(span) for span in evidence_spans_out}
+    existing_suppressed_keys = {_span_key(span) for span in suppressed_evidence_spans_out}
+
+    for decision in span_decisions:
+        if not isinstance(decision, dict):
+            continue
+        reported_span = decision.get("reported_span")
+        if not isinstance(reported_span, list) or len(reported_span) < 2:
+            continue
+        left = int(reported_span[0])
+        right = int(reported_span[1])
+        touches_boundary = left == 0 or right == (window_points - 1)
+        observed_len = _count_observed_points_between(observed, left, right)
+        supporting_tools = [
+            str(name).strip()
+            for name in (decision.get("supporting_tools") or [])
+            if isinstance(name, str) and str(name).strip()
+        ]
+        detector_tools = [name for name in supporting_tools if name.startswith("detect_")]
+        has_classifier_support = "classify_anomaly_event" in supporting_tools
+        if (
+            touches_boundary
+            and observed_len <= 3
+            and len(set(detector_tools)) == 1
+            and not has_classifier_support
+        ):
+            reported_key = _span_key([left, right])
+            suppressed_keys.add(reported_key)
+            anchor_span = decision.get("anchor_span")
+            suppressed_candidate = anchor_span if isinstance(anchor_span, list) and len(anchor_span) >= 2 else [left, right]
+            candidate_key = _span_key(suppressed_candidate)
+            if candidate_key not in existing_suppressed_keys:
+                suppressed_evidence_spans_out.append([int(suppressed_candidate[0]), int(suppressed_candidate[1])])
+                existing_suppressed_keys.add(candidate_key)
+            suppression_records.append(
+                {
+                    "reported_span": [left, right],
+                    "reason": "deterministic_boundary_suppression",
+                    "observed_points": int(observed_len),
+                    "supporting_tools": supporting_tools,
+                }
+            )
+
+    if suppressed_keys:
+        final_spans_out = [span for span in final_spans_out if _span_key(span) not in suppressed_keys]
+        filtered_evidence_spans: List[List[int]] = []
+        for span in evidence_spans_out:
+            if _span_key(span) not in suppressed_keys:
+                filtered_evidence_spans.append(span)
+        evidence_spans_out = filtered_evidence_spans
+
+    final_decisions_out: List[Dict[str, Any]] = []
+    for decision in span_decisions:
+        if not isinstance(decision, dict):
+            continue
+        reported_span = decision.get("reported_span")
+        if not isinstance(reported_span, list) or len(reported_span) < 2:
+            final_decisions_out.append(copy.deepcopy(decision))
+            continue
+        if _span_key(reported_span) in suppressed_keys:
+            continue
+        final_decisions_out.append(copy.deepcopy(decision))
+
+    evidence_spans_out, _ = _normalize_predicted_spans(evidence_spans_out, window_points=window_points)
+    suppressed_evidence_spans_out, _ = _normalize_predicted_spans(
+        suppressed_evidence_spans_out,
+        window_points=window_points,
+    )
+    final_spans_out, _ = _normalize_predicted_spans(final_spans_out, window_points=window_points)
+    return (
+        evidence_spans_out,
+        suppressed_evidence_spans_out,
+        final_spans_out,
+        final_decisions_out,
+        {
+            "applied": bool(suppression_records),
+            "suppressed_records": suppression_records,
+        },
+    )
+
+
 def _apply_single_point_label_fill(
     *,
     final_spans: List[List[int]],
@@ -884,11 +981,17 @@ def _apply_single_point_label_fill(
     observed_mask_window: np.ndarray,
     evidence_catalog: Dict[str, Any],
     window_points: int = DEFAULT_WINDOW_POINTS,
-) -> Tuple[List[List[int]], Dict[str, Any]]:
+) -> Tuple[List[List[int]], List[Dict[str, Any]], Dict[str, Any]]:
     adjusted_spans = copy.deepcopy(final_spans)
+    adjusted_decisions = copy.deepcopy(span_decisions)
     decision_by_key = {
         _span_key(item["reported_span"]): item
         for item in span_decisions
+        if isinstance(item, dict) and isinstance(item.get("reported_span"), list) and len(item["reported_span"]) >= 2
+    }
+    adjusted_decision_by_key = {
+        _span_key(item["reported_span"]): item
+        for item in adjusted_decisions
         if isinstance(item, dict) and isinstance(item.get("reported_span"), list) and len(item["reported_span"]) >= 2
     }
     values = np.asarray(values_window, dtype=float).reshape(-1)
@@ -901,7 +1004,9 @@ def _apply_single_point_label_fill(
     right_fill_points: List[int] = []
 
     for span in adjusted_spans:
-        decision = decision_by_key.get(_span_key(span))
+        span_key_before = _span_key(span)
+        decision = decision_by_key.get(span_key_before)
+        adjusted_decision = adjusted_decision_by_key.get(span_key_before)
         if not decision:
             continue
         basis_type = str(decision.get("basis_type", "")).strip()
@@ -916,6 +1021,11 @@ def _apply_single_point_label_fill(
                 boundary_jump = abs(float(values[int(span[0])] - values[prev_idx]))
                 if boundary_jump >= jump_threshold:
                     span[0] = int(prev_idx)
+                    if adjusted_decision is not None:
+                        adjusted_decision["reported_span"] = [int(span[0]), int(span[1])]
+                        adjusted_decision["left_observed_extension"] = int(
+                            adjusted_decision.get("left_observed_extension", 0)
+                        ) + 1
                     left_fill_points.append(int(prev_idx))
 
         if basis_type == "top_point_reconstruction" and anchor_top_point is not None and int(span[1]) >= int(anchor_top_point):
@@ -937,10 +1047,15 @@ def _apply_single_point_label_fill(
                     and abs(step_out_of_edge) >= recovery_threshold
                 ):
                     span[1] = int(next_idx)
+                    if adjusted_decision is not None:
+                        adjusted_decision["reported_span"] = [int(span[0]), int(span[1])]
+                        adjusted_decision["right_observed_extension"] = int(
+                            adjusted_decision.get("right_observed_extension", 0)
+                        ) + 1
                     right_fill_points.append(int(next_idx))
 
     normalized_spans, _warnings = _normalize_predicted_spans(adjusted_spans, window_points=window_points)
-    return normalized_spans, {
+    return normalized_spans, adjusted_decisions, {
         "applied": bool(left_fill_points or right_fill_points),
         "left_fill_points": left_fill_points,
         "right_fill_points": right_fill_points,
@@ -2883,26 +2998,41 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             "alignment_validation_passed": bool(alignment_validation.get("passed", False)),
             "alignment_validation_errors": copy.deepcopy(alignment_validation.get("errors", [])),
             "alignment_validation_warnings": copy.deepcopy(alignment_validation.get("warnings", [])),
+            "alignment_validation_scope": "raw_verdict",
         }
-        evidence_spans = copy.deepcopy(alignment_validation.get("normalized_evidence_spans", []))
-        suppressed_evidence_spans = copy.deepcopy(
+        evidence_spans_raw_verdict = copy.deepcopy(alignment_validation.get("normalized_evidence_spans", []))
+        suppressed_evidence_spans_raw_verdict = copy.deepcopy(
             alignment_validation.get("normalized_suppressed_evidence_spans", [])
         )
         valid_spans_raw_verdict = copy.deepcopy(alignment_validation.get("normalized_final_spans", []))
-        normalized_span_decisions = copy.deepcopy(
+        normalized_span_decisions_raw_verdict = copy.deepcopy(
             alignment_validation.get("normalized_span_decisions", [])
         )
         span_warnings = copy.deepcopy(alignment_validation.get("warnings", []))
         alignment_validation_errors = copy.deepcopy(alignment_validation.get("errors", []))
+        (
+            evidence_spans,
+            suppressed_evidence_spans,
+            boundary_suppression_spans,
+            normalized_span_decisions_presinglefill,
+            deterministic_boundary_suppression_meta,
+        ) = _apply_deterministic_boundary_suppression(
+            evidence_spans=evidence_spans_raw_verdict,
+            suppressed_evidence_spans=suppressed_evidence_spans_raw_verdict,
+            final_spans=valid_spans_raw_verdict,
+            span_decisions=normalized_span_decisions_raw_verdict,
+            observed_mask_window=observed_mask_window,
+            window_points=DEFAULT_WINDOW_POINTS,
+        )
         evidence_label_dense_raw = _spans_to_binary(evidence_spans, DEFAULT_WINDOW_POINTS)
         evidence_label_window = _apply_observed_run_rule(
             evidence_label_dense_raw,
             observed_mask_window,
             min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
         )
-        final_spans, single_point_fill_meta = _apply_single_point_label_fill(
-            final_spans=valid_spans_raw_verdict,
-            span_decisions=normalized_span_decisions,
+        final_spans, normalized_span_decisions, single_point_fill_meta = _apply_single_point_label_fill(
+            final_spans=boundary_suppression_spans,
+            span_decisions=normalized_span_decisions_presinglefill,
             values_window=data_matrix_1d,
             observed_mask_window=observed_mask_window,
             evidence_catalog=alignment_validation.get("tool_evidence_catalog", {}),
@@ -2960,17 +3090,21 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             "tools_called": tools_called,
             "final_data_state": final_data_state,
             "llm_prediction": {
+                "evidence_spans_raw_verdict": evidence_spans_raw_verdict,
+                "suppressed_evidence_spans_raw_verdict": suppressed_evidence_spans_raw_verdict,
                 "evidence_spans": evidence_spans,
                 "suppressed_evidence_spans": suppressed_evidence_spans,
                 "anomalous_spans_raw_verdict": valid_spans_raw_verdict,
                 "anomalous_spans": final_spans,
+                "span_decisions_raw_verdict": normalized_span_decisions_raw_verdict,
                 "span_decisions": normalized_span_decisions,
+                "deterministic_boundary_suppression_meta": deterministic_boundary_suppression_meta,
                 "single_point_fill_meta": single_point_fill_meta,
                 "evidence_positive_indices": np.where(evidence_label_window == 1)[0].astype(int).tolist(),
                 "predicted_positive_indices": np.where(pred_label_window == 1)[0].astype(int).tolist(),
                 "pred_label_1d_evidence": evidence_label_window.astype(int).tolist(),
                 "pred_label_1d_final_before_single_point_fill": _apply_observed_run_rule(
-                    _spans_to_binary(valid_spans_raw_verdict, DEFAULT_WINDOW_POINTS),
+                    _spans_to_binary(boundary_suppression_spans, DEFAULT_WINDOW_POINTS),
                     observed_mask_window,
                     min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
                 ).astype(int).tolist(),
