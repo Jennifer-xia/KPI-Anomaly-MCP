@@ -16,8 +16,10 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
 ## Strict State Machine Protocol
 * **[Phase 1: Macro Profiling]** Turn 1. Call `extract_features_basic` first. Do not submit a final verdict in this turn.
 * **[Phase 2: Preprocessing Evaluation Gate]** Turn 2. You MUST explicitly decide whether missing points or noise require preprocessing.
-  - If the window contains missing placeholders or irregular timing evidence: call `pre_resample`.
-  - If missing placeholders exist, `skip_preprocessing` is forbidden.
+  - Missing-value correction may already have been handled deterministically by the client before this LLM run.
+  - If client-side missing-value correction has already been completed, do NOT call `pre_resample`; only decide whether additional smoothing is useful.
+  - If client-side missing-value correction has NOT already been completed and the window contains missing placeholders or irregular timing evidence: call `pre_resample`.
+  - If unresolved missing placeholders still exist and client-side correction has NOT already been completed, `skip_preprocessing` is forbidden.
   - If the window is noisy and smoothing is justified: call `pre_smooth`.
   - If preprocessing is unnecessary: call `skip_preprocessing`.
   - Do not submit a final verdict in this turn.

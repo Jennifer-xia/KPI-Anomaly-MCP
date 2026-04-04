@@ -22,6 +22,7 @@ from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
 from mcp_server.config.runtime_defaults import DEFAULT_WINDOW_POINTS
+from mcp_server.tools.preprocess.interpolate import pre_resample as _LOCAL_PRE_RESAMPLE
 
 PROMPT_PATH = Path(__file__).resolve().parent / "mcp_server" / "prompts" / "agent_mcp_anomaly_detection.md"
 
@@ -37,6 +38,7 @@ DEFAULT_KPI_DAY_POINTS = 1440
 DEFAULT_KPI_TIMEZONE = ZoneInfo("Asia/Shanghai")
 DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC = float(os.getenv("KPI_PRE_RESAMPLE_MAX_GAP_SEC", "300"))
 DEFAULT_KPI_SEVERE_GAP_MIN_POINTS = int(os.getenv("KPI_SEVERE_GAP_MIN_POINTS", str(DEFAULT_WINDOW_POINTS // 2)))
+DEFAULT_KPI_WINDOW_MAX_ATTEMPTS = int(os.getenv("KPI_WINDOW_MAX_ATTEMPTS", "3"))
 
 DEFAULT_SELECTED_DIMS: Dict[str, List[int]] = {
     "machine-2-2": [12],
@@ -265,6 +267,63 @@ def _summarize_unknown_profile(unknown_mask_1d: np.ndarray) -> Dict[str, Any]:
             or missing_points >= DEFAULT_KPI_SEVERE_GAP_MIN_POINTS
         ),
     }
+
+
+def _sanitize_assistant_message_for_history(message_payload: Dict[str, Any]) -> Dict[str, Any]:
+    sanitized = copy.deepcopy(message_payload)
+    tool_calls = sanitized.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return sanitized
+
+    for tool_call in tool_calls:
+        if not isinstance(tool_call, dict):
+            continue
+        fn_block = tool_call.get("function")
+        if not isinstance(fn_block, dict):
+            continue
+        raw_args = fn_block.get("arguments")
+        if not isinstance(raw_args, str):
+            continue
+        try:
+            parsed_args = json.loads(raw_args)
+        except Exception:
+            continue
+        for field in ["X", "values", "timestamps_ms", "target_timestamps_ms"]:
+            parsed_args.pop(field, None)
+        fn_block["arguments"] = json.dumps(parsed_args, ensure_ascii=False)
+
+    return sanitized
+
+
+def _run_client_side_pre_resample_projection(
+    *,
+    source_timestamps_ms: List[int],
+    source_values_payload: List[List[Optional[float]]],
+    target_timestamps_ms: List[int],
+    expected_shape: Tuple[int, int],
+    max_gap_sec: float,
+) -> Tuple[Optional[np.ndarray], Dict[str, Any], Optional[str]]:
+    try:
+        result = _LOCAL_PRE_RESAMPLE(
+            timestamps_ms=source_timestamps_ms,
+            values=source_values_payload,
+            target_timestamps_ms=target_timestamps_ms,
+            target_interval_sec=float(DEFAULT_KPI_INTERVAL_SEC),
+            max_gap_sec=float(max_gap_sec),
+        )
+    except Exception as exc:
+        return None, {}, f"client-side pre_resample failed: {exc}"
+
+    new_X, _residual_unused, new_ts, preprocess_error = _try_extract_preprocessed_window(result)
+    if preprocess_error is not None:
+        return None, result, preprocess_error
+    if new_X is None:
+        return None, result, "client-side pre_resample returned no X"
+    if new_X.shape != expected_shape:
+        return None, result, f"client-side pre_resample shape mismatch: {new_X.shape} vs {expected_shape}"
+    if new_ts is not None and len(new_ts) != expected_shape[0]:
+        return None, result, f"client-side pre_resample timestamps length mismatch: {len(new_ts)} vs {expected_shape[0]}"
+    return new_X, result, None
 
 
 def _extract_spans(labels_1d: np.ndarray) -> List[List[int]]:
@@ -865,15 +924,37 @@ class QwenMCPAgentRunner:
         target_dim_display = config.get("target_dim_display", target_dim)
         target_machine = config.get("target_machine", "Unknown")
         window_idx_offset = int(config.get("window_idx_offset", 0))
+        feature_data_matrix = np.asarray(config.get("feature_data_matrix", data_matrix), dtype=float)
+        detector_data_matrix = np.asarray(config.get("detector_data_matrix", data_matrix), dtype=float)
         preprocess_source_matrix = np.asarray(config.get("preprocess_source_matrix", data_matrix), dtype=float)
         preprocess_source_timestamps_ms = [
             int(x) for x in config.get("preprocess_source_timestamps_ms", timestamps_ms or [])
         ]
         preprocess_max_gap_sec = float(config.get("preprocess_max_gap_sec", DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC))
+        allow_pre_resample_phase = bool(config.get("allow_pre_resample_phase", True))
+        client_preprocess_note = str(config.get("client_preprocess_note", "")).strip()
+        initial_preprocess_context_policy = str(config.get("initial_preprocess_context_policy", "window_self"))
+        client_preprocessing_applied = bool(config.get("client_preprocessing_applied", False))
+        client_preprocessing_meta = copy.deepcopy(config.get("client_preprocessing_meta", {}))
+        client_preprocessing_error_raw = config.get("client_preprocessing_error", None)
+        client_preprocessing_latency_ms = float(config.get("client_preprocessing_latency_ms", 0.0))
+        client_preprocessing_error = (
+            str(client_preprocessing_error_raw).strip() if client_preprocessing_error_raw is not None else None
+        )
+        if client_preprocessing_error == "":
+            client_preprocessing_error = None
         if preprocess_source_timestamps_ms and preprocess_source_matrix.shape[0] != len(preprocess_source_timestamps_ms):
             raise ValueError(
                 "preprocess_source_matrix rows must match preprocess_source_timestamps_ms length: "
                 f"{preprocess_source_matrix.shape[0]} vs {len(preprocess_source_timestamps_ms)}"
+            )
+        if feature_data_matrix.shape != data_matrix.shape:
+            raise ValueError(
+                f"feature_data_matrix shape must match data_matrix shape: {feature_data_matrix.shape} vs {data_matrix.shape}"
+            )
+        if detector_data_matrix.shape != data_matrix.shape:
+            raise ValueError(
+                f"detector_data_matrix shape must match data_matrix shape: {detector_data_matrix.shape} vs {data_matrix.shape}"
             )
 
         mcp_tools_schema = await self.get_openai_tools()
@@ -893,13 +974,16 @@ class QwenMCPAgentRunner:
             current_window_idx = window_idx_offset + (start // step_points)
 
             X_window = data_matrix[start:end]
+            feature_window = feature_data_matrix[start:end]
+            detector_window = detector_data_matrix[start:end]
             ts_window = timestamps_ms[start:end] if timestamps_ms else None
-            current_X_window = np.asarray(X_window, dtype=float).copy()
+            current_X_window = np.asarray(detector_window, dtype=float).copy()
             current_ts_window = list(ts_window) if ts_window is not None else None
-            raw_missing_points = int(np.sum(~np.isfinite(current_X_window[:, 0])))
+            raw_missing_points = int(np.sum(~np.isfinite(np.asarray(X_window, dtype=float)[:, 0])))
             preprocess_required = raw_missing_points > 0
-            preprocessing_applied = False
-            preprocess_context_policy = "window_self"
+            preprocessing_applied = bool(client_preprocessing_applied)
+            in_llm_preprocessing_applied = False
+            preprocess_context_policy = initial_preprocess_context_policy
             manual_data_override_attempts = 0
             tool_failure_count = 0
 
@@ -932,6 +1016,21 @@ class QwenMCPAgentRunner:
                             "final_verdict": final_verdict,
                             "run_log_trace": [{"stage": "system_bypass", "note": "Micro-noise flatline intercepted"}],
                             "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                            "final_data_state": {
+                                "raw_missing_points": int(raw_missing_points),
+                                "postprocess_missing_points": int(np.sum(~np.isfinite(current_X_window[:, 0]))),
+                                "preprocess_required": bool(preprocess_required),
+                                "preprocessing_applied": bool(preprocessing_applied),
+                                "in_llm_preprocessing_applied": False,
+                                "preprocess_context_policy": preprocess_context_policy,
+                                "client_preprocessing_applied": bool(client_preprocessing_applied),
+                                "client_preprocessing_meta": client_preprocessing_meta,
+                                "client_preprocessing_error": client_preprocessing_error,
+                                "client_preprocessing_latency_ms": float(client_preprocessing_latency_ms),
+                                "client_preprocess_note": client_preprocess_note,
+                                "tool_failure_count": 0,
+                                "manual_data_override_attempts": 0,
+                            },
                             "latency_ms": 0.0,
                         },
                     }
@@ -958,6 +1057,8 @@ class QwenMCPAgentRunner:
             summary += f"- Longest missing run: {missing_profile['longest_missing_run']}\n"
             summary += f"- Starts with missing: {missing_profile['starts_with_missing']}\n"
             summary += f"- Ends with missing: {missing_profile['ends_with_missing']}\n\n"
+            if client_preprocess_note:
+                summary += f"- Client Detector-Ready Preprocessing: {client_preprocess_note}\n\n"
             summary += "### Raw Value Series (Univariate)\n"
             summary += "Below is the exact 1D time-series data for this window. null means an unknown placeholder point introduced during time-axis densification.\n"
             summary += "```json\n"
@@ -981,7 +1082,40 @@ class QwenMCPAgentRunner:
                     allowed_names = {"extract_features_basic"}
                     current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
                 elif turn == 1:
-                    if preprocess_required:
+                    if not allow_pre_resample_phase:
+                        allowed_names = {"pre_smooth"}
+                        current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
+                        current_tools.append(
+                            {
+                                "type": "function",
+                                "function": {
+                                    "name": "skip_preprocessing",
+                                    "description": "Call this tool to explicitly declare that no additional smoothing is needed.",
+                                    "parameters": {
+                                        "type": "object",
+                                        "properties": {
+                                            "thought_process": {
+                                                "type": "string",
+                                                "description": "(MANDATORY) Explain exactly why additional smoothing is unnecessary.",
+                                            }
+                                        },
+                                        "required": ["thought_process"],
+                                    },
+                                },
+                            }
+                        )
+                        print("   [Agent] ⚠️ Phase 2 Gate: Client-side deterministic preprocessing already handled missing-value repair. Only smoothing remains optional.")
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": (
+                                    "System Directive: You are now at Turn 2 (Phase 2). Missing-value correction, if needed, has already been handled deterministically by the client before this LLM run. "
+                                    "In this phase you may only decide whether additional smoothing is helpful. Call 'pre_smooth' or 'skip_preprocessing'. "
+                                    "Do NOT invent or overwrite X/values/timestamps manually. The client owns all data arrays."
+                                ),
+                            }
+                        )
+                    elif preprocess_required:
                         allowed_names = {"pre_resample"}
                         current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
                         print("   [Agent] ⚠️ Phase 2 Gate: Missing placeholders detected. Forcing resampling-only preprocessing.")
@@ -1127,7 +1261,7 @@ class QwenMCPAgentRunner:
                     token_usage["total_tokens"] += resp.usage.total_tokens
 
                 msg = resp.choices[0].message
-                messages.append(msg.model_dump(exclude_none=True))
+                messages.append(_sanitize_assistant_message_for_history(msg.model_dump(exclude_none=True)))
 
                 turn_trace = {
                     "stage": "agent_call",
@@ -1216,7 +1350,11 @@ class QwenMCPAgentRunner:
                             args.pop(field, None)
                     turn_trace["client_ignored_owned_fields"] = client_owned_fields
 
-                    if func_name == "pre_resample":
+                    if func_name == "extract_features_basic":
+                        args["X"] = _matrix_to_tool_payload(feature_window)
+                        if current_ts_window is not None:
+                            args["timestamps_ms"] = list(current_ts_window)
+                    elif func_name == "pre_resample":
                         args["values"] = _matrix_to_tool_payload(preprocess_source_matrix)
                         args["timestamps_ms"] = list(preprocess_source_timestamps_ms)
                         if current_ts_window is not None:
@@ -1282,6 +1420,7 @@ class QwenMCPAgentRunner:
                         if new_ts is not None:
                             current_ts_window = new_ts
                         preprocessing_applied = True
+                        in_llm_preprocessing_applied = True
                         apply_note = (
                             f"Preprocessing applied successfully. Downstream detectors will use {candidate_name} "
                             f"with shape={tuple(current_X_window.shape)}."
@@ -1304,6 +1443,7 @@ class QwenMCPAgentRunner:
                         current_X_window = new_X
                         current_ts_window = new_ts if new_ts is not None else current_ts_window
                         preprocessing_applied = True
+                        in_llm_preprocessing_applied = True
                         remaining_missing_after_resample = int(np.sum(~np.isfinite(current_X_window[:, 0])))
                         print(
                             "   [Agent] ✅ Applied resampling result to downstream detection context without index drift: "
@@ -1356,7 +1496,13 @@ class QwenMCPAgentRunner:
                             "postprocess_missing_points": int(np.sum(~np.isfinite(current_X_window[:, 0]))),
                             "preprocess_required": bool(preprocess_required),
                             "preprocessing_applied": bool(preprocessing_applied),
+                            "in_llm_preprocessing_applied": bool(in_llm_preprocessing_applied),
                             "preprocess_context_policy": preprocess_context_policy,
+                            "client_preprocessing_applied": bool(client_preprocessing_applied),
+                            "client_preprocessing_meta": client_preprocessing_meta,
+                            "client_preprocessing_error": client_preprocessing_error,
+                            "client_preprocessing_latency_ms": float(client_preprocessing_latency_ms),
+                            "client_preprocess_note": client_preprocess_note,
                             "tool_failure_count": int(tool_failure_count),
                             "manual_data_override_attempts": int(manual_data_override_attempts),
                         },
@@ -1408,6 +1554,77 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         unknown_mask_dense = unknown_mask_dense[:usable_points]
         timestamps_ms_dense = timestamps_ms_dense[:usable_points]
 
+    values_dense_payload = _matrix_to_tool_payload(values_dense)
+    max_window_attempts = max(1, DEFAULT_KPI_WINDOW_MAX_ATTEMPTS)
+
+    def _make_final_data_state(
+        *,
+        raw_missing_points: int,
+        postprocess_missing_points: int,
+        preprocess_context_policy: str,
+        client_preprocessing_applied: bool,
+        client_preprocessing_meta: Optional[Dict[str, Any]] = None,
+        client_preprocessing_error: Optional[str] = None,
+        client_preprocessing_latency_ms: float = 0.0,
+        client_preprocess_note: str = "",
+    ) -> Dict[str, Any]:
+        return {
+            "raw_missing_points": int(raw_missing_points),
+            "postprocess_missing_points": int(postprocess_missing_points),
+            "preprocess_required": bool(raw_missing_points > 0),
+            "preprocessing_applied": bool(client_preprocessing_applied),
+            "in_llm_preprocessing_applied": False,
+            "preprocess_context_policy": str(preprocess_context_policy),
+            "client_preprocessing_applied": bool(client_preprocessing_applied),
+            "client_preprocessing_meta": copy.deepcopy(client_preprocessing_meta or {}),
+            "client_preprocessing_error": client_preprocessing_error,
+            "client_preprocessing_latency_ms": float(client_preprocessing_latency_ms),
+            "client_preprocess_note": str(client_preprocess_note),
+            "tool_failure_count": 0,
+            "manual_data_override_attempts": 0,
+        }
+
+    def _build_runtime_result(
+        *,
+        runtime_error: str,
+        final_data_state: Dict[str, Any],
+        detail_prefix: str,
+        cycle_idx: int,
+    ) -> Dict[str, Any]:
+        return {
+            "cycles": [
+                {
+                    "cycle_idx": int(cycle_idx),
+                    "span": {"start": 0, "end": DEFAULT_WINDOW_POINTS},
+                    "agent_result": {
+                        "final_verdict": {
+                            "analysis_rationale": f"{detail_prefix}: {runtime_error}",
+                            "inferred_anomaly_types": [],
+                            "used_tools_summary": ["runtime_error_client"],
+                            "anomalous_spans": [],
+                            "runtime_error": str(runtime_error),
+                        },
+                        "run_log_trace": [
+                            {
+                                "stage": "runtime_error",
+                                "turn": 0,
+                                "llm_content_rationale": "",
+                                "tool_name": None,
+                                "tool_arguments": None,
+                                "tool_result": None,
+                                "error": str(runtime_error),
+                                "latency_ms": 0.0,
+                            }
+                        ],
+                        "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                        "final_data_state": copy.deepcopy(final_data_state),
+                        "latency_ms": 0.0,
+                    },
+                }
+            ],
+            "full_run_runtime_ms": 0.0,
+        }
+
     batch_summary: Dict[str, Any] = {
         "dataset_mode": "kpi_single_csv",
         "csv_path": str(csv_path),
@@ -1415,6 +1632,7 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         "date": date_str,
         "window_points": int(DEFAULT_WINDOW_POINTS),
         "step_points": int(DEFAULT_WINDOW_POINTS),
+        "window_max_attempts": int(max_window_attempts),
         "num_complete_windows": int(num_complete_windows),
         "observed_points": int(np.sum(observed_mask_dense)),
         "missing_points": int(np.sum(unknown_mask_dense)),
@@ -1466,6 +1684,15 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         unknown_mask_window = unknown_mask_dense[start_pt:end_pt].astype(np.int32)
         timestamps_ms_window = timestamps_ms_dense[start_pt:end_pt]
         unknown_profile = _summarize_unknown_profile(unknown_mask_window)
+        raw_missing_points = int(np.sum(unknown_mask_window))
+        detector_matrix_1d = np.asarray(data_matrix_1d, dtype=float).copy()
+        client_preprocess_note = ""
+        client_preprocessing_applied = False
+        client_preprocessing_meta: Dict[str, Any] = {}
+        client_preprocessing_error: Optional[str] = None
+        client_preprocessing_latency_ms = 0.0
+        initial_preprocess_context_policy = "window_self"
+        window_attempt_summaries: List[Dict[str, Any]] = []
 
         if unknown_profile["is_severe_gap"]:
             eval_status = "severe_gap_excluded"
@@ -1486,6 +1713,16 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     "latency_ms": 0.0,
                 }
             ]
+            severe_gap_final_data_state = _make_final_data_state(
+                raw_missing_points=raw_missing_points,
+                postprocess_missing_points=raw_missing_points,
+                preprocess_context_policy="excluded_severe_gap",
+                client_preprocessing_applied=False,
+                client_preprocessing_meta={},
+                client_preprocessing_error=None,
+                client_preprocessing_latency_ms=0.0,
+                client_preprocess_note="",
+            )
             window_result = {
                 "kpi_id": kpi_id,
                 "date": date_str,
@@ -1496,18 +1733,12 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                 "missing_points": int(np.sum(unknown_mask_window)),
                 "eval_status": eval_status,
                 "missing_profile": unknown_profile,
+                "window_attempt_count": 0,
+                "window_attempt_summaries": [],
                 "latency_ms": 0.0,
                 "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
                 "tools_called": [],
-                "final_data_state": {
-                    "raw_missing_points": int(np.sum(unknown_mask_window)),
-                    "postprocess_missing_points": int(np.sum(unknown_mask_window)),
-                    "preprocess_required": bool(np.sum(unknown_mask_window) > 0),
-                    "preprocessing_applied": False,
-                    "preprocess_context_policy": "excluded_severe_gap",
-                    "tool_failure_count": 0,
-                    "manual_data_override_attempts": 0,
-                },
+                "final_data_state": severe_gap_final_data_state,
                 "llm_prediction": {
                     "anomalous_spans": [],
                     "predicted_positive_indices": [],
@@ -1542,96 +1773,223 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             )
             continue
 
-        try:
-            result = await runner.run_sequential_state_machine(
-                data_matrix_1d,
-                timestamps_ms_window,
-                {
-                    "window_points": DEFAULT_WINDOW_POINTS,
-                    "step_points": DEFAULT_WINDOW_POINTS,
-                    "max_turns": 5,
-                    "target_machine": kpi_id,
-                    "target_dim": 0,
-                    "target_dim_display": "value",
-                    "window_idx_offset": window_idx,
-                    "preprocess_source_matrix": values_dense,
-                    "preprocess_source_timestamps_ms": timestamps_ms_dense,
-                    "preprocess_max_gap_sec": DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC,
-                },
+        if raw_missing_points > 0:
+            t_client_preprocess = time.perf_counter()
+            projected_matrix, projected_result, projected_error = _run_client_side_pre_resample_projection(
+                source_timestamps_ms=timestamps_ms_dense,
+                source_values_payload=values_dense_payload,
+                target_timestamps_ms=timestamps_ms_window,
+                expected_shape=tuple(data_matrix_1d.shape),
+                max_gap_sec=DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC,
             )
-        except Exception as exc:
-            result = {
-                "cycles": [
-                    {
-                        "cycle_idx": window_idx,
-                        "span": {"start": 0, "end": DEFAULT_WINDOW_POINTS},
-                        "agent_result": {
-                            "final_verdict": {
-                                "analysis_rationale": f"Window-level runtime failure in client: {exc}",
-                                "inferred_anomaly_types": [],
-                                "used_tools_summary": ["runtime_error_client"],
-                                "anomalous_spans": [],
-                                "runtime_error": str(exc),
-                            },
-                            "run_log_trace": [
-                                {
-                                    "stage": "runtime_error",
-                                    "turn": 0,
-                                    "llm_content_rationale": "",
-                                    "tool_name": None,
-                                    "tool_arguments": None,
-                                    "tool_result": None,
-                                    "error": str(exc),
-                                    "latency_ms": 0.0,
-                                }
-                            ],
-                            "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-                            "final_data_state": {
-                                "raw_missing_points": int(np.sum(unknown_mask_window)),
-                                "postprocess_missing_points": int(np.sum(unknown_mask_window)),
-                                "preprocess_required": bool(np.sum(unknown_mask_window) > 0),
-                                "preprocessing_applied": False,
-                                "preprocess_context_policy": "runtime_error_client",
-                                "tool_failure_count": 0,
-                                "manual_data_override_attempts": 0,
-                            },
-                            "latency_ms": 0.0,
-                        },
-                    }
-                ],
-                "full_run_runtime_ms": 0.0,
-            }
+            client_preprocessing_latency_ms = round((time.perf_counter() - t_client_preprocess) * 1000.0, 3)
+            client_preprocessing_meta = _compress_payload(projected_result) if projected_result else {}
+            client_preprocessing_error = projected_error
+            initial_preprocess_context_policy = (
+                "client_same_day_projection" if projected_error is None else "client_same_day_projection_failed"
+            )
+            if projected_matrix is not None:
+                detector_matrix_1d = projected_matrix
+            client_post_missing_points = int(np.sum(~np.isfinite(detector_matrix_1d[:, 0])))
+            client_preprocessing_applied = projected_error is None and projected_matrix is not None
+            client_preprocess_note = (
+                "Client deterministically projected same-day observed context onto the current 120-point window "
+                f"before the LLM run. raw_missing_points={raw_missing_points}, "
+                f"detector_ready_missing_points={client_post_missing_points}, "
+                f"max_gap_sec={DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC:g}."
+            )
 
-        cycles = result.get("cycles", [])
-        cycle = cycles[0] if cycles else {
-            "cycle_idx": window_idx,
-            "span": {"start": 0, "end": DEFAULT_WINDOW_POINTS},
-            "agent_result": {
-                "final_verdict": {
-                    "analysis_rationale": "No cycle returned from runner.",
-                    "inferred_anomaly_types": [],
-                    "used_tools_summary": ["runtime_error_no_cycle"],
-                    "anomalous_spans": [],
-                    "runtime_error": "no_cycle_returned",
-                },
-                "run_log_trace": [],
-                "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-                "final_data_state": {
-                    "raw_missing_points": int(np.sum(unknown_mask_window)),
-                    "postprocess_missing_points": int(np.sum(unknown_mask_window)),
-                    "preprocess_required": bool(np.sum(unknown_mask_window) > 0),
-                    "preprocessing_applied": False,
-                    "preprocess_context_policy": "runtime_error_no_cycle",
-                    "tool_failure_count": 0,
-                    "manual_data_override_attempts": 0,
-                },
-                "latency_ms": 0.0,
-            },
-        }
+            if projected_error is not None or client_post_missing_points > 0:
+                eval_status = "preprocess_unresolved_missing_excluded"
+                exclusion_reason = (
+                    projected_error
+                    if projected_error is not None
+                    else (
+                        "Client-side deterministic missing-value correction still left unresolved placeholders in "
+                        "detector-ready input."
+                    )
+                )
+                exclusion_trace = [
+                    {
+                        "stage": "client_preprocessing",
+                        "turn": 0,
+                        "llm_content_rationale": "",
+                        "tool_name": "client_pre_resample_projection",
+                        "tool_arguments": {
+                            "max_gap_sec": float(DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC),
+                            "target_window_points": int(DEFAULT_WINDOW_POINTS),
+                        },
+                        "tool_result": client_preprocessing_meta,
+                        "error": exclusion_reason,
+                        "latency_ms": float(client_preprocessing_latency_ms),
+                    }
+                ]
+                unresolved_state = _make_final_data_state(
+                    raw_missing_points=raw_missing_points,
+                    postprocess_missing_points=client_post_missing_points,
+                    preprocess_context_policy=initial_preprocess_context_policy,
+                    client_preprocessing_applied=client_preprocessing_applied,
+                    client_preprocessing_meta=client_preprocessing_meta,
+                    client_preprocessing_error=client_preprocessing_error,
+                    client_preprocessing_latency_ms=client_preprocessing_latency_ms,
+                    client_preprocess_note=client_preprocess_note,
+                )
+                window_result = {
+                    "kpi_id": kpi_id,
+                    "date": date_str,
+                    "target_window_idx": int(window_idx),
+                    "window_range": [int(start_pt), int(end_pt)],
+                    "window_timestamp_range_ms": [int(timestamps_ms_window[0]), int(timestamps_ms_window[-1])],
+                    "observed_points": int(np.sum(observed_mask_window)),
+                    "missing_points": int(np.sum(unknown_mask_window)),
+                    "eval_status": eval_status,
+                    "missing_profile": unknown_profile,
+                    "window_attempt_count": 0,
+                    "window_attempt_summaries": [],
+                    "latency_ms": float(client_preprocessing_latency_ms),
+                    "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                    "tools_called": ["client_pre_resample_projection"],
+                    "final_data_state": unresolved_state,
+                    "llm_prediction": {
+                        "anomalous_spans": [],
+                        "predicted_positive_indices": [],
+                        "pred_label_1d": [0] * DEFAULT_WINDOW_POINTS,
+                        "span_warnings": [],
+                        "analysis_rationale": (
+                            "System exclusion: deterministic client-side missing-value correction did not produce "
+                            "a fully detector-ready window, so this window is excluded from formal point-level "
+                            "evaluation."
+                        ),
+                        "inferred_anomaly_types": [],
+                        "used_tools_summary": ["client_pre_resample_projection"],
+                        "runtime_error": None,
+                    },
+                    "ground_truth": {
+                        "positive_indices": np.where(gt_label_window == 1)[0].astype(int).tolist(),
+                        "gt_label_1d": gt_label_window.astype(int).tolist(),
+                        "eval_mask_1d": observed_mask_window.astype(int).tolist(),
+                        "unknown_mask_1d": unknown_mask_window.astype(int).tolist(),
+                    },
+                    "point_confusion_summary": None,
+                    "point_metrics": None,
+                    "agent_trace_log": exclusion_trace,
+                }
+                batch_summary["windows_results"].append(window_result)
+                batch_summary["total_windows_processed"] += 1
+                batch_summary["excluded_windows"] += 1
+                batch_summary["total_latency_ms"] += float(client_preprocessing_latency_ms)
+                batch_summary["window_status_counts"][eval_status] = int(batch_summary["window_status_counts"].get(eval_status, 0)) + 1
+                print("----------------------------------------")
+                print(
+                    f"KPI: {kpi_id} | Window {window_idx} | Eval: {eval_status} | "
+                    f"raw_missing={raw_missing_points} | detector_ready_missing={client_post_missing_points}"
+                )
+                continue
+
+        base_final_data_state = _make_final_data_state(
+            raw_missing_points=raw_missing_points,
+            postprocess_missing_points=int(np.sum(~np.isfinite(detector_matrix_1d[:, 0]))),
+            preprocess_context_policy=initial_preprocess_context_policy,
+            client_preprocessing_applied=client_preprocessing_applied,
+            client_preprocessing_meta=client_preprocessing_meta,
+            client_preprocessing_error=client_preprocessing_error,
+            client_preprocessing_latency_ms=client_preprocessing_latency_ms,
+            client_preprocess_note=client_preprocess_note,
+        )
+
+        last_result: Optional[Dict[str, Any]] = None
+        cycle: Optional[Dict[str, Any]] = None
+        for attempt_idx in range(max_window_attempts):
+            if attempt_idx > 0:
+                print(
+                    f"   [Retry] Re-running KPI window {window_idx} from a fresh LLM state "
+                    f"(attempt {attempt_idx + 1}/{max_window_attempts})."
+                )
+            try:
+                current_result = await runner.run_sequential_state_machine(
+                    data_matrix_1d,
+                    timestamps_ms_window,
+                    {
+                        "window_points": DEFAULT_WINDOW_POINTS,
+                        "step_points": DEFAULT_WINDOW_POINTS,
+                        "max_turns": 5,
+                        "target_machine": kpi_id,
+                        "target_dim": 0,
+                        "target_dim_display": "value",
+                        "window_idx_offset": window_idx,
+                        "feature_data_matrix": data_matrix_1d,
+                        "detector_data_matrix": detector_matrix_1d,
+                        "preprocess_source_matrix": values_dense,
+                        "preprocess_source_timestamps_ms": timestamps_ms_dense,
+                        "preprocess_max_gap_sec": DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC,
+                        "allow_pre_resample_phase": False,
+                        "client_preprocess_note": client_preprocess_note,
+                        "initial_preprocess_context_policy": initial_preprocess_context_policy,
+                        "client_preprocessing_applied": client_preprocessing_applied,
+                        "client_preprocessing_meta": client_preprocessing_meta,
+                        "client_preprocessing_error": client_preprocessing_error,
+                        "client_preprocessing_latency_ms": client_preprocessing_latency_ms,
+                    },
+                )
+            except Exception as exc:
+                current_result = _build_runtime_result(
+                    runtime_error=str(exc),
+                    final_data_state=base_final_data_state,
+                    detail_prefix="Window-level runtime failure in client",
+                    cycle_idx=window_idx,
+                )
+
+            cycles = current_result.get("cycles", [])
+            if cycles:
+                current_cycle = cycles[0]
+            else:
+                current_result = _build_runtime_result(
+                    runtime_error="no_cycle_returned",
+                    final_data_state=base_final_data_state,
+                    detail_prefix="Window-level runtime failure in client",
+                    cycle_idx=window_idx,
+                )
+                current_cycle = current_result["cycles"][0]
+
+            current_agent_result = current_cycle.get("agent_result", {}) or {}
+            current_verdict = current_agent_result.get("final_verdict", {}) or {}
+            current_trace = current_agent_result.get("run_log_trace", []) or []
+            current_token_usage = current_agent_result.get("token_usage", {}) or {}
+            current_tool_failure = _trace_has_tool_failure(current_trace)
+            current_runtime_error = bool(isinstance(current_verdict, dict) and current_verdict.get("runtime_error"))
+            current_attempt_status = (
+                "runtime_error"
+                if current_runtime_error
+                else ("tool_failure" if current_tool_failure else "completed")
+            )
+
+            window_attempt_summaries.append(
+                {
+                    "attempt_index": int(attempt_idx + 1),
+                    "status": current_attempt_status,
+                    "runtime_error": current_verdict.get("runtime_error"),
+                    "tool_failure": bool(current_tool_failure),
+                    "latency_ms": float(current_agent_result.get("latency_ms", 0.0)),
+                    "token_usage": copy.deepcopy(current_token_usage),
+                }
+            )
+
+            last_result = current_result
+            cycle = current_cycle
+            if not current_runtime_error:
+                break
+
+        assert cycle is not None and last_result is not None
 
         agent_result = cycle.get("agent_result", {}) or {}
         verdict = agent_result.get("final_verdict", {}) or {}
         final_data_state = agent_result.get("final_data_state", {}) or {}
+        window_total_latency_ms = float(client_preprocessing_latency_ms) + float(
+            sum(float(item.get("latency_ms", 0.0)) for item in window_attempt_summaries)
+        )
+        window_total_token_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        for item in window_attempt_summaries:
+            _accumulate_token_usage(window_total_token_usage, item.get("token_usage", {}) or {})
         raw_spans = verdict.get("anomalous_spans", [])
         valid_spans, span_warnings = _normalize_predicted_spans(raw_spans, window_points=DEFAULT_WINDOW_POINTS)
         pred_label_dense_raw = _spans_to_binary(valid_spans, DEFAULT_WINDOW_POINTS)
@@ -1641,7 +1999,6 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
         )
 
-        token_usage = agent_result.get("token_usage", {}) or {}
         trace = agent_result.get("run_log_trace", []) or []
         tools_called = [t.get("tool_name") for t in trace if isinstance(t, dict) and t.get("stage") == "agent_call"]
         runtime_error = bool(isinstance(verdict, dict) and verdict.get("runtime_error"))
@@ -1679,8 +2036,10 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             "missing_points": int(np.sum(unknown_mask_window)),
             "eval_status": eval_status,
             "missing_profile": unknown_profile,
-            "latency_ms": float(agent_result.get("latency_ms", 0.0)),
-            "token_usage": token_usage,
+            "window_attempt_count": int(len(window_attempt_summaries)),
+            "window_attempt_summaries": window_attempt_summaries,
+            "latency_ms": window_total_latency_ms,
+            "token_usage": window_total_token_usage,
             "tools_called": tools_called,
             "final_data_state": final_data_state,
             "llm_prediction": {
@@ -1706,8 +2065,8 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
 
         batch_summary["windows_results"].append(window_result)
         batch_summary["total_windows_processed"] += 1
-        batch_summary["total_latency_ms"] += float(agent_result.get("latency_ms", 0.0))
-        _accumulate_token_usage(batch_summary["total_token_usage"], token_usage)
+        batch_summary["total_latency_ms"] += float(window_total_latency_ms)
+        _accumulate_token_usage(batch_summary["total_token_usage"], window_total_token_usage)
         batch_summary["window_status_counts"][eval_status] = int(batch_summary["window_status_counts"].get(eval_status, 0)) + 1
         if eval_status == "evaluated" and point_confusion is not None:
             batch_summary["evaluated_windows"] += 1
