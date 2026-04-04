@@ -363,14 +363,35 @@ def _tool_result_error_message(parsed_result: Any) -> Optional[str]:
 
 
 def _trace_has_tool_failure(trace: List[Dict[str, Any]]) -> bool:
+    control_flow_errors = {
+        "no_tool_call_no_final_verdict",
+    }
+    non_tool_names = {
+        None,
+        "submit_final_verdict",
+        "submit_final_verdict_recovered_from_content",
+    }
     for item in trace:
         if not isinstance(item, dict):
             continue
         if item.get("stage") != "agent_call":
             continue
-        if isinstance(item.get("error"), str) and item.get("error", "").strip():
-            return True
+        tool_name = item.get("tool_name")
+        if tool_name in non_tool_names:
+            continue
         if _tool_result_error_message(item.get("tool_result")) is not None:
+            return True
+        raw_error = item.get("error")
+        if not isinstance(raw_error, str):
+            continue
+        error_text = raw_error.strip()
+        if not error_text or error_text in control_flow_errors:
+            continue
+        if error_text.startswith("LLM attempted to override client-owned fields"):
+            continue
+        if isinstance(item.get("tool_result"), dict) and item["tool_result"].get("protocol_violation"):
+            continue
+        if error_text:
             return True
     return False
 
