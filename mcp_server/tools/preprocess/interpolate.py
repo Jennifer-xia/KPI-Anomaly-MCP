@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -78,6 +78,7 @@ def pre_resample(
     target_interval_sec: float = 60.0,
     method: str = "linear",
     max_gap_sec: float = 300.0,
+    target_timestamps_ms: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
     if method != "linear":
         raise ValueError("Only method='linear' is implemented in the current version.")
@@ -101,9 +102,14 @@ def pre_resample(
 
     t_d, x_d = _dedup_keep_last(t, x)
 
-    start = int(t_d[0])
-    end = int(t_d[-1])
-    target_t = np.arange(start, end + step_ms, step_ms, dtype=np.int64)
+    if target_timestamps_ms is not None:
+        if len(target_timestamps_ms) == 0:
+            raise ValueError("target_timestamps_ms is empty")
+        target_t = np.asarray(target_timestamps_ms, dtype=np.int64).reshape(-1)
+    else:
+        start = int(t_d[0])
+        end = int(t_d[-1])
+        target_t = np.arange(start, end + step_ms, step_ms, dtype=np.int64)
 
     y = _interpolate_on_target_grid(
         target_t=target_t,
@@ -127,6 +133,9 @@ def pre_resample(
         "filled_points": filled_points,
         "preserved_input_length": bool(target_t.shape[0] == x.shape[0]),
         "nan_ratio": float(np.isnan(y).mean()),
+        "remaining_nan_points": int(np.sum(~np.isfinite(y))),
+        "used_explicit_target_timestamps": bool(target_timestamps_ms is not None),
+        "source_observed_points": int(np.sum(np.isfinite(x))),
     }
 
     return {

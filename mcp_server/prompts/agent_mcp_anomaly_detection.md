@@ -7,6 +7,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
 - The current input is always a SINGLE KPI and a SINGLE value dimension.
 - Window indices are always in the dense range `[0, 119]`.
 - Some dense positions may be missing placeholders represented by `NaN`.
+- The raw series matrix `X` / `values` and all timestamps are CLIENT-OWNED. You must never manually rewrite or invent these arrays.
 - `NaN` positions are `unknown` points:
   - they are NOT anomaly evidence by themselves,
   - they are NOT valid evaluation points,
@@ -16,6 +17,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
 * **[Phase 1: Macro Profiling]** Turn 1. Call `extract_features_basic` first. Do not submit a final verdict in this turn.
 * **[Phase 2: Preprocessing Evaluation Gate]** Turn 2. You MUST explicitly decide whether missing points or noise require preprocessing.
   - If the window contains missing placeholders or irregular timing evidence: call `pre_resample`.
+  - If missing placeholders exist, `skip_preprocessing` is forbidden.
   - If the window is noisy and smoothing is justified: call `pre_smooth`.
   - If preprocessing is unnecessary: call `skip_preprocessing`.
   - Do not submit a final verdict in this turn.
@@ -34,6 +36,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
 3. Do not invent long spans merely because the head and tail of the window differ.
 4. A valid anomaly run must contain at least 3 anomalous OBSERVED points.
 5. Missing placeholder points do not count toward those 3 points, and they do not invalidate continuity across observed anomalous points.
+6. If preprocessing leaves unresolved missing placeholders, do not call detectors. Submit an empty-span verdict and state that the window is excluded from formal point-level evaluation.
 
 ## Output Rules
 When you call `submit_final_verdict`, return:

@@ -35,6 +35,8 @@ DEFAULT_LOG_ROOT = DEFAULT_PREPARED_LABEL_ROOT / "logs"
 DEFAULT_KPI_INTERVAL_SEC = 60
 DEFAULT_KPI_DAY_POINTS = 1440
 DEFAULT_KPI_TIMEZONE = ZoneInfo("Asia/Shanghai")
+DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC = float(os.getenv("KPI_PRE_RESAMPLE_MAX_GAP_SEC", "300"))
+DEFAULT_KPI_SEVERE_GAP_MIN_POINTS = int(os.getenv("KPI_SEVERE_GAP_MIN_POINTS", str(DEFAULT_WINDOW_POINTS // 2)))
 
 DEFAULT_SELECTED_DIMS: Dict[str, List[int]] = {
     "machine-2-2": [12],
@@ -154,6 +156,115 @@ def _compress_payload(payload: Any) -> Any:
             ]
         return [_compress_payload(item) for item in payload]
     return payload
+
+
+def _matrix_to_tool_payload(matrix: Any) -> List[List[Optional[float]]]:
+    arr = np.asarray(matrix, dtype=float)
+    if arr.ndim == 1:
+        arr = arr.reshape(-1, 1)
+    if arr.ndim != 2:
+        raise ValueError(f"matrix must be 1D or 2D, got shape={arr.shape}")
+    out: List[List[Optional[float]]] = []
+    for row in arr:
+        out.append([None if not np.isfinite(float(v)) else float(v) for v in row.tolist()])
+    return out
+
+
+def _summarize_matrix_for_trace(matrix: Any) -> Dict[str, Any]:
+    arr = np.asarray(matrix, dtype=float)
+    if arr.ndim == 1:
+        arr = arr.reshape(-1, 1)
+    T, N = arr.shape
+    flat = arr[:, 0] if N > 0 else np.array([], dtype=float)
+    head = [None if not np.isfinite(v) else round(float(v), 3) for v in flat[:3].tolist()]
+    tail = [None if not np.isfinite(v) else round(float(v), 3) for v in flat[-3:].tolist()]
+    return {
+        "shape": [int(T), int(N)],
+        "finite_points_dim0": int(np.sum(np.isfinite(flat))) if flat.size else 0,
+        "missing_points_dim0": int(np.sum(~np.isfinite(flat))) if flat.size else 0,
+        "head_dim0": head,
+        "tail_dim0": tail,
+    }
+
+
+def _summarize_timestamps_for_trace(timestamps_ms: Optional[List[int]]) -> Optional[Dict[str, Any]]:
+    if timestamps_ms is None:
+        return None
+    if len(timestamps_ms) == 0:
+        return {"length": 0}
+    return {
+        "length": int(len(timestamps_ms)),
+        "start": int(timestamps_ms[0]),
+        "end": int(timestamps_ms[-1]),
+    }
+
+
+def _summarize_tool_arguments_for_trace(args: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for key, value in args.items():
+        if key in {"X", "values"}:
+            out[key] = _summarize_matrix_for_trace(value)
+        elif key in {"timestamps_ms", "target_timestamps_ms"}:
+            out[key] = _summarize_timestamps_for_trace(value if isinstance(value, list) else None)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def _tool_result_error_message(parsed_result: Any) -> Optional[str]:
+    if not isinstance(parsed_result, dict):
+        return None
+    raw_error = parsed_result.get("error")
+    if isinstance(raw_error, str) and raw_error.strip():
+        return raw_error.strip()
+    result_text = parsed_result.get("result_text")
+    if isinstance(result_text, str) and result_text.strip().lower().startswith("error executing tool"):
+        return result_text.strip()
+    return None
+
+
+def _trace_has_tool_failure(trace: List[Dict[str, Any]]) -> bool:
+    for item in trace:
+        if not isinstance(item, dict):
+            continue
+        if item.get("stage") != "agent_call":
+            continue
+        if isinstance(item.get("error"), str) and item.get("error", "").strip():
+            return True
+        if _tool_result_error_message(item.get("tool_result")) is not None:
+            return True
+    return False
+
+
+def _longest_true_run(mask_1d: np.ndarray) -> int:
+    arr = np.asarray(mask_1d, dtype=bool).reshape(-1)
+    best = 0
+    run = 0
+    for flag in arr.tolist():
+        if bool(flag):
+            run += 1
+            best = max(best, run)
+        else:
+            run = 0
+    return int(best)
+
+
+def _summarize_unknown_profile(unknown_mask_1d: np.ndarray) -> Dict[str, Any]:
+    arr = np.asarray(unknown_mask_1d, dtype=np.int32).reshape(-1)
+    missing_points = int(np.sum(arr == 1))
+    length = int(arr.shape[0])
+    longest_missing_run = _longest_true_run(arr == 1)
+    return {
+        "missing_points": missing_points,
+        "missing_ratio": float(missing_points / max(1, length)),
+        "longest_missing_run": longest_missing_run,
+        "starts_with_missing": bool(length > 0 and arr[0] == 1),
+        "ends_with_missing": bool(length > 0 and arr[-1] == 1),
+        "is_severe_gap": bool(
+            longest_missing_run >= DEFAULT_KPI_SEVERE_GAP_MIN_POINTS
+            or missing_points >= DEFAULT_KPI_SEVERE_GAP_MIN_POINTS
+        ),
+    }
 
 
 def _extract_spans(labels_1d: np.ndarray) -> List[List[int]]:
@@ -684,7 +795,7 @@ class QwenMCPAgentRunner:
         for t in tools_response.tools:
             schema = copy.deepcopy(t.inputSchema)
 
-            keys_to_remove = ["X", "values", "timestamps_ms", "baseline"]
+            keys_to_remove = ["X", "values", "timestamps_ms", "target_timestamps_ms", "baseline"]
             if "properties" in schema:
                 for k in keys_to_remove:
                     schema["properties"].pop(k, None)
@@ -754,6 +865,16 @@ class QwenMCPAgentRunner:
         target_dim_display = config.get("target_dim_display", target_dim)
         target_machine = config.get("target_machine", "Unknown")
         window_idx_offset = int(config.get("window_idx_offset", 0))
+        preprocess_source_matrix = np.asarray(config.get("preprocess_source_matrix", data_matrix), dtype=float)
+        preprocess_source_timestamps_ms = [
+            int(x) for x in config.get("preprocess_source_timestamps_ms", timestamps_ms or [])
+        ]
+        preprocess_max_gap_sec = float(config.get("preprocess_max_gap_sec", DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC))
+        if preprocess_source_timestamps_ms and preprocess_source_matrix.shape[0] != len(preprocess_source_timestamps_ms):
+            raise ValueError(
+                "preprocess_source_matrix rows must match preprocess_source_timestamps_ms length: "
+                f"{preprocess_source_matrix.shape[0]} vs {len(preprocess_source_timestamps_ms)}"
+            )
 
         mcp_tools_schema = await self.get_openai_tools()
         system_prompt = _load_system_prompt()
@@ -775,6 +896,12 @@ class QwenMCPAgentRunner:
             ts_window = timestamps_ms[start:end] if timestamps_ms else None
             current_X_window = np.asarray(X_window, dtype=float).copy()
             current_ts_window = list(ts_window) if ts_window is not None else None
+            raw_missing_points = int(np.sum(~np.isfinite(current_X_window[:, 0])))
+            preprocess_required = raw_missing_points > 0
+            preprocessing_applied = False
+            preprocess_context_policy = "window_self"
+            manual_data_override_attempts = 0
+            tool_failure_count = 0
 
             current_std = float(np.nanstd(X_window[:, 0]))
             if current_std <= DEFAULT_FLATLINE_STD_THRESHOLD:
@@ -814,8 +941,10 @@ class QwenMCPAgentRunner:
             valid_dims = [d for d in range(N) if float(np.nanstd(X_window[:, d])) > 1e-8]
             diff_stds = [float(np.nanstd(np.diff(X_window[:, d]))) for d in range(N)]
             diff_std_mean = float(np.mean(diff_stds)) if diff_stds else 0.0
-            missing_points = int(np.sum(~np.isfinite(X_window[:, 0])))
-            missing_ratio = float(missing_points / max(1, X_window.shape[0]))
+            missing_profile = _summarize_unknown_profile(~np.isfinite(X_window[:, 0]))
+            raw_series_flat = [
+                None if not np.isfinite(v) else round(float(v), 3) for v in np.asarray(X_window[:, 0], dtype=float).tolist()
+            ]
 
             summary = (
                 f"### Window Data Profile (Series: {target_machine}, Window Index: {current_window_idx}, "
@@ -824,12 +953,15 @@ class QwenMCPAgentRunner:
             summary += f"- Data shape: [{end - start} points x 1 dims]\n"
             summary += f"- Valid dimensions (std > 1e-8): {len(valid_dims)}\n"
             summary += f"- Mean of diff-std (volatility): {diff_std_mean:.4f}\n\n"
-            summary += f"- Missing placeholder points: {missing_points}\n"
-            summary += f"- Missing ratio: {missing_ratio:.4f}\n\n"
-            summary += "### Raw Data Matrix (Univariate)\n"
-            summary += "Below is the exact time-series data for this univariate window. NaN means an unknown placeholder point introduced during time-axis densification.\n"
+            summary += f"- Missing placeholder points: {missing_profile['missing_points']}\n"
+            summary += f"- Missing ratio: {missing_profile['missing_ratio']:.4f}\n"
+            summary += f"- Longest missing run: {missing_profile['longest_missing_run']}\n"
+            summary += f"- Starts with missing: {missing_profile['starts_with_missing']}\n"
+            summary += f"- Ends with missing: {missing_profile['ends_with_missing']}\n\n"
+            summary += "### Raw Value Series (Univariate)\n"
+            summary += "Below is the exact 1D time-series data for this window. null means an unknown placeholder point introduced during time-axis densification.\n"
             summary += "```json\n"
-            summary += str(np.round(X_window, 3).tolist())
+            summary += json.dumps(raw_series_flat, ensure_ascii=False)
             summary += "\n```\n"
 
             messages = [
@@ -844,36 +976,71 @@ class QwenMCPAgentRunner:
 
             for turn in range(max_turns):
                 current_tools: List[Dict[str, Any]] = []
+                current_missing_points = int(np.sum(~np.isfinite(current_X_window[:, 0])))
                 if turn == 0:
                     allowed_names = {"extract_features_basic"}
                     current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
                 elif turn == 1:
-                    allowed_names = {"pre_smooth", "pre_resample"}
-                    current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
-                    current_tools.append(
-                        {
-                            "type": "function",
-                            "function": {
-                                "name": "skip_preprocessing",
-                                "description": "Call this tool to explicitly declare that the data is clean and preprocessing is not needed.",
-                                "parameters": {
-                                    "type": "object",
-                                    "properties": {
-                                        "thought_process": {
-                                            "type": "string",
-                                            "description": "(MANDATORY) Explain exactly why the data is considered clean and why preprocessing is skipped.",
-                                        }
+                    if preprocess_required:
+                        allowed_names = {"pre_resample"}
+                        current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
+                        print("   [Agent] ⚠️ Phase 2 Gate: Missing placeholders detected. Forcing resampling-only preprocessing.")
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": (
+                                    "System Directive: You are now at Turn 2 (Phase 2). This window contains unknown placeholder points. "
+                                    "You MUST call 'pre_resample'. 'skip_preprocessing' is forbidden when missing placeholders exist. "
+                                    "Do NOT invent or overwrite X/values/timestamps manually. The client owns all data arrays."
+                                ),
+                            }
+                        )
+                    else:
+                        allowed_names = {"pre_smooth", "pre_resample"}
+                        current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
+                        current_tools.append(
+                            {
+                                "type": "function",
+                                "function": {
+                                    "name": "skip_preprocessing",
+                                    "description": "Call this tool to explicitly declare that the data is clean and preprocessing is not needed.",
+                                    "parameters": {
+                                        "type": "object",
+                                        "properties": {
+                                            "thought_process": {
+                                                "type": "string",
+                                                "description": "(MANDATORY) Explain exactly why the data is considered clean and why preprocessing is skipped.",
+                                            }
+                                        },
+                                        "required": ["thought_process"],
                                     },
-                                    "required": ["thought_process"],
                                 },
-                            },
-                        }
-                    )
-                    print("   [Agent] ⚠️ Phase 2 Gate: Masking detection tools. Forcing preprocessing evaluation.")
+                            }
+                        )
+                        print("   [Agent] ⚠️ Phase 2 Gate: Masking detection tools. Forcing preprocessing evaluation.")
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": (
+                                    "System Directive: You are now at Turn 2 (Phase 2). You MUST evaluate preprocessing. "
+                                    "Call 'pre_smooth', 'pre_resample', or 'skip_preprocessing'. Detection tools are currently hidden. "
+                                    "Do NOT invent or overwrite X/values/timestamps manually. The client owns all data arrays."
+                                ),
+                            }
+                        )
+                elif current_missing_points > 0:
+                    allowed_names = {"submit_final_verdict"}
+                    current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
+                    print("   [Agent] ⚠️ Detection disabled: unresolved missing points remain after preprocessing.")
                     messages.append(
                         {
                             "role": "system",
-                            "content": "System Directive: You are now at Turn 2 (Phase 2). You MUST evaluate preprocessing. Call 'pre_smooth', 'pre_resample', or 'skip_preprocessing'. Detection tools are currently hidden.",
+                            "content": (
+                                "System Directive: Missing placeholders still remain unresolved after preprocessing. "
+                                "Detection tools are disabled because downstream detectors must only see detector-ready finite inputs. "
+                                "You MUST call 'submit_final_verdict' now. Return anomalous_spans=[] and explain that this window is excluded "
+                                "from formal point-level evaluation due unresolved missing points. Do NOT invent or overwrite X/values/timestamps."
+                            ),
                         }
                     )
                 elif turn == max_turns - 1:
@@ -1015,9 +1182,10 @@ class QwenMCPAgentRunner:
                 extracted_thought = args.pop("thought_process", "")
                 turn_trace["llm_content_rationale"] = extracted_thought if extracted_thought else (msg.content or "")
                 turn_trace["tool_name"] = func_name
-                turn_trace["tool_arguments"] = copy.deepcopy(args)
+                turn_trace["tool_arguments_model"] = _summarize_tool_arguments_for_trace(copy.deepcopy(args))
 
                 if func_name == "submit_final_verdict":
+                    turn_trace["tool_arguments"] = _summarize_tool_arguments_for_trace(copy.deepcopy(args))
                     print(f"   [Agent Turn {turn + 1}] ✅ Evidence gathered, submitting final verdict!")
                     final_verdict = args
                     run_log_trace.append(turn_trace)
@@ -1026,24 +1194,50 @@ class QwenMCPAgentRunner:
                 t0 = time.perf_counter()
 
                 if func_name == "skip_preprocessing":
+                    turn_trace["tool_arguments"] = {}
                     print("   [Agent] 🛡️ Client-side interception: LLM opted to skip preprocessing.")
                     parsed_result = {"result": "Preprocessing explicitly skipped by agent. Proceeding to Phase 3."}
                     ok = True
                     error = None
                 else:
-                    if func_name.startswith("pre_"):
-                        args["values"] = current_X_window.tolist()
-                    else:
-                        args["X"] = current_X_window.tolist()
+                    client_owned_fields = [k for k in ["X", "values", "timestamps_ms", "target_timestamps_ms"] if k in args]
+                    if client_owned_fields:
+                        manual_data_override_attempts += 1
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": (
+                                    f"System Notice: Client-owned data fields {client_owned_fields} were ignored. "
+                                    "You may not manually rewrite raw series values or timestamps. Only choose tools and non-data parameters."
+                                ),
+                            }
+                        )
+                        for field in client_owned_fields:
+                            args.pop(field, None)
+                    turn_trace["client_ignored_owned_fields"] = client_owned_fields
 
-                    if current_ts_window is not None:
-                        args["timestamps_ms"] = current_ts_window
+                    if func_name == "pre_resample":
+                        args["values"] = _matrix_to_tool_payload(preprocess_source_matrix)
+                        args["timestamps_ms"] = list(preprocess_source_timestamps_ms)
+                        if current_ts_window is not None:
+                            args["target_timestamps_ms"] = list(current_ts_window)
+                        args.setdefault("max_gap_sec", preprocess_max_gap_sec)
+                        preprocess_context_policy = "same_day_context_projection"
+                    elif func_name.startswith("pre_"):
+                        args["values"] = _matrix_to_tool_payload(current_X_window)
+                        if current_ts_window is not None:
+                            args["timestamps_ms"] = list(current_ts_window)
+                        preprocess_context_policy = "window_self"
+                    else:
+                        args["X"] = _matrix_to_tool_payload(current_X_window)
+                        if current_ts_window is not None:
+                            args["timestamps_ms"] = list(current_ts_window)
+
+                    turn_trace["tool_arguments"] = _summarize_tool_arguments_for_trace(copy.deepcopy(args))
 
                     try:
                         assert self.session is not None, "MCP session is not connected."
                         raw_tool_result = await self.session.call_tool(func_name, args)
-                        ok = True
-                        error = None
                         parsed_result = {}
                         for content in raw_tool_result.content:
                             if isinstance(content, types.TextContent):
@@ -1052,6 +1246,8 @@ class QwenMCPAgentRunner:
                                 except Exception:
                                     parsed_result = {"result_text": content.text}
                                 break
+                        error = _tool_result_error_message(parsed_result)
+                        ok = error is None
                     except Exception as e:
                         parsed_result = {"error": str(e)}
                         ok = False
@@ -1063,6 +1259,17 @@ class QwenMCPAgentRunner:
                 turn_trace["tool_result"] = compressed_result
                 turn_trace["error"] = error
                 run_log_trace.append(turn_trace)
+                if not ok:
+                    tool_failure_count += 1
+                    messages.append(
+                        {
+                            "role": "system",
+                            "content": (
+                                f"System Notice: Tool '{func_name}' failed and produced no valid evidence. "
+                                f"Failure reason: {error}"
+                            ),
+                        }
+                    )
 
                 if ok and func_name == "pre_smooth":
                     new_X, residual_X, new_ts, preprocess_error = _try_extract_preprocessed_window(parsed_result)
@@ -1074,6 +1281,7 @@ class QwenMCPAgentRunner:
                         current_X_window = candidate_X
                         if new_ts is not None:
                             current_ts_window = new_ts
+                        preprocessing_applied = True
                         apply_note = (
                             f"Preprocessing applied successfully. Downstream detectors will use {candidate_name} "
                             f"with shape={tuple(current_X_window.shape)}."
@@ -1095,9 +1303,21 @@ class QwenMCPAgentRunner:
                     if preprocess_error is None and new_X is not None and new_X.shape == current_X_window.shape:
                         current_X_window = new_X
                         current_ts_window = new_ts if new_ts is not None else current_ts_window
+                        preprocessing_applied = True
+                        remaining_missing_after_resample = int(np.sum(~np.isfinite(current_X_window[:, 0])))
                         print(
                             "   [Agent] ✅ Applied resampling result to downstream detection context without index drift: "
                             f"shape={tuple(current_X_window.shape)}"
+                        )
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": (
+                                    "Preprocessing applied successfully. Downstream detectors will use the resampled window "
+                                    f"with shape={tuple(current_X_window.shape)}. Remaining unresolved missing points: "
+                                    f"{remaining_missing_after_resample}."
+                                ),
+                            }
                         )
                     else:
                         warn_msg = (
@@ -1131,6 +1351,15 @@ class QwenMCPAgentRunner:
                         "final_verdict": final_verdict,
                         "run_log_trace": run_log_trace,
                         "token_usage": token_usage,
+                        "final_data_state": {
+                            "raw_missing_points": int(raw_missing_points),
+                            "postprocess_missing_points": int(np.sum(~np.isfinite(current_X_window[:, 0]))),
+                            "preprocess_required": bool(preprocess_required),
+                            "preprocessing_applied": bool(preprocessing_applied),
+                            "preprocess_context_policy": preprocess_context_policy,
+                            "tool_failure_count": int(tool_failure_count),
+                            "manual_data_override_attempts": int(manual_data_override_attempts),
+                        },
                         "latency_ms": round((time.perf_counter() - window_start_time) * 1000.0, 3),
                     },
                 }
@@ -1192,6 +1421,9 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         "positive_points_observed_raw": int(np.sum(labels_dense_raw)),
         "positive_points_masked_gt": int(np.sum(labels_dense_masked)),
         "total_windows_processed": 0,
+        "evaluated_windows": 0,
+        "excluded_windows": 0,
+        "window_status_counts": {},
         "total_latency_ms": 0.0,
         "total_token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
         "point_confusion_summary": _new_confusion_summary(),
@@ -1233,6 +1465,82 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         observed_mask_window = observed_mask_dense[start_pt:end_pt].astype(np.int32)
         unknown_mask_window = unknown_mask_dense[start_pt:end_pt].astype(np.int32)
         timestamps_ms_window = timestamps_ms_dense[start_pt:end_pt]
+        unknown_profile = _summarize_unknown_profile(unknown_mask_window)
+
+        if unknown_profile["is_severe_gap"]:
+            eval_status = "severe_gap_excluded"
+            trace = [
+                {
+                    "stage": "system_excluded",
+                    "turn": 0,
+                    "llm_content_rationale": "",
+                    "tool_name": None,
+                    "tool_arguments": None,
+                    "tool_result": {
+                        "reason": (
+                            "Window excluded before LLM execution because the missing gap is severe enough to change "
+                            "window semantics under the current protocol."
+                        )
+                    },
+                    "error": None,
+                    "latency_ms": 0.0,
+                }
+            ]
+            window_result = {
+                "kpi_id": kpi_id,
+                "date": date_str,
+                "target_window_idx": int(window_idx),
+                "window_range": [int(start_pt), int(end_pt)],
+                "window_timestamp_range_ms": [int(timestamps_ms_window[0]), int(timestamps_ms_window[-1])],
+                "observed_points": int(np.sum(observed_mask_window)),
+                "missing_points": int(np.sum(unknown_mask_window)),
+                "eval_status": eval_status,
+                "missing_profile": unknown_profile,
+                "latency_ms": 0.0,
+                "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                "tools_called": [],
+                "final_data_state": {
+                    "raw_missing_points": int(np.sum(unknown_mask_window)),
+                    "postprocess_missing_points": int(np.sum(unknown_mask_window)),
+                    "preprocess_required": bool(np.sum(unknown_mask_window) > 0),
+                    "preprocessing_applied": False,
+                    "preprocess_context_policy": "excluded_severe_gap",
+                    "tool_failure_count": 0,
+                    "manual_data_override_attempts": 0,
+                },
+                "llm_prediction": {
+                    "anomalous_spans": [],
+                    "predicted_positive_indices": [],
+                    "pred_label_1d": [0] * DEFAULT_WINDOW_POINTS,
+                    "span_warnings": [],
+                    "analysis_rationale": (
+                        "System exclusion: severe missing gap detected. This window is excluded from formal point-level "
+                        "evaluation and no anomaly spans are reported."
+                    ),
+                    "inferred_anomaly_types": [],
+                    "used_tools_summary": ["system_severe_gap_exclusion"],
+                    "runtime_error": None,
+                },
+                "ground_truth": {
+                    "positive_indices": np.where(gt_label_window == 1)[0].astype(int).tolist(),
+                    "gt_label_1d": gt_label_window.astype(int).tolist(),
+                    "eval_mask_1d": observed_mask_window.astype(int).tolist(),
+                    "unknown_mask_1d": unknown_mask_window.astype(int).tolist(),
+                },
+                "point_confusion_summary": None,
+                "point_metrics": None,
+                "agent_trace_log": trace,
+            }
+            batch_summary["windows_results"].append(window_result)
+            batch_summary["total_windows_processed"] += 1
+            batch_summary["excluded_windows"] += 1
+            batch_summary["window_status_counts"][eval_status] = int(batch_summary["window_status_counts"].get(eval_status, 0)) + 1
+            print("----------------------------------------")
+            print(
+                f"KPI: {kpi_id} | Window {window_idx} | Eval: {eval_status} | "
+                f"missing_points={unknown_profile['missing_points']} | longest_gap={unknown_profile['longest_missing_run']}"
+            )
+            continue
 
         try:
             result = await runner.run_sequential_state_machine(
@@ -1246,6 +1554,9 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     "target_dim": 0,
                     "target_dim_display": "value",
                     "window_idx_offset": window_idx,
+                    "preprocess_source_matrix": values_dense,
+                    "preprocess_source_timestamps_ms": timestamps_ms_dense,
+                    "preprocess_max_gap_sec": DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC,
                 },
             )
         except Exception as exc:
@@ -1275,6 +1586,15 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                                 }
                             ],
                             "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                            "final_data_state": {
+                                "raw_missing_points": int(np.sum(unknown_mask_window)),
+                                "postprocess_missing_points": int(np.sum(unknown_mask_window)),
+                                "preprocess_required": bool(np.sum(unknown_mask_window) > 0),
+                                "preprocessing_applied": False,
+                                "preprocess_context_policy": "runtime_error_client",
+                                "tool_failure_count": 0,
+                                "manual_data_override_attempts": 0,
+                            },
                             "latency_ms": 0.0,
                         },
                     }
@@ -1296,12 +1616,22 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                 },
                 "run_log_trace": [],
                 "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                "final_data_state": {
+                    "raw_missing_points": int(np.sum(unknown_mask_window)),
+                    "postprocess_missing_points": int(np.sum(unknown_mask_window)),
+                    "preprocess_required": bool(np.sum(unknown_mask_window) > 0),
+                    "preprocessing_applied": False,
+                    "preprocess_context_policy": "runtime_error_no_cycle",
+                    "tool_failure_count": 0,
+                    "manual_data_override_attempts": 0,
+                },
                 "latency_ms": 0.0,
             },
         }
 
         agent_result = cycle.get("agent_result", {}) or {}
         verdict = agent_result.get("final_verdict", {}) or {}
+        final_data_state = agent_result.get("final_data_state", {}) or {}
         raw_spans = verdict.get("anomalous_spans", [])
         valid_spans, span_warnings = _normalize_predicted_spans(raw_spans, window_points=DEFAULT_WINDOW_POINTS)
         pred_label_dense_raw = _spans_to_binary(valid_spans, DEFAULT_WINDOW_POINTS)
@@ -1310,16 +1640,34 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             observed_mask_window,
             min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
         )
-        point_confusion = _compute_masked_point_confusion_summary(
-            pred_label_window,
-            gt_label_window,
-            observed_mask_window,
-        )
-        point_metrics = _compute_metrics(point_confusion)
 
         token_usage = agent_result.get("token_usage", {}) or {}
         trace = agent_result.get("run_log_trace", []) or []
         tools_called = [t.get("tool_name") for t in trace if isinstance(t, dict) and t.get("stage") == "agent_call"]
+        runtime_error = bool(isinstance(verdict, dict) and verdict.get("runtime_error"))
+        tool_failure = _trace_has_tool_failure(trace)
+        postprocess_missing_points = int(
+            final_data_state.get("postprocess_missing_points", int(np.sum(~np.isfinite(data_matrix_1d[:, 0]))))
+        )
+        if runtime_error:
+            eval_status = "runtime_error_excluded"
+        elif postprocess_missing_points > 0:
+            eval_status = "preprocess_unresolved_missing_excluded"
+        elif tool_failure:
+            eval_status = "tool_failure_excluded"
+        else:
+            eval_status = "evaluated"
+
+        point_confusion = (
+            _compute_masked_point_confusion_summary(
+                pred_label_window,
+                gt_label_window,
+                observed_mask_window,
+            )
+            if eval_status == "evaluated"
+            else None
+        )
+        point_metrics = _compute_metrics(point_confusion) if point_confusion is not None else None
 
         window_result = {
             "kpi_id": kpi_id,
@@ -1329,9 +1677,12 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             "window_timestamp_range_ms": [int(timestamps_ms_window[0]), int(timestamps_ms_window[-1])],
             "observed_points": int(np.sum(observed_mask_window)),
             "missing_points": int(np.sum(unknown_mask_window)),
+            "eval_status": eval_status,
+            "missing_profile": unknown_profile,
             "latency_ms": float(agent_result.get("latency_ms", 0.0)),
             "token_usage": token_usage,
             "tools_called": tools_called,
+            "final_data_state": final_data_state,
             "llm_prediction": {
                 "anomalous_spans": valid_spans,
                 "predicted_positive_indices": np.where(pred_label_window == 1)[0].astype(int).tolist(),
@@ -1357,12 +1708,17 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         batch_summary["total_windows_processed"] += 1
         batch_summary["total_latency_ms"] += float(agent_result.get("latency_ms", 0.0))
         _accumulate_token_usage(batch_summary["total_token_usage"], token_usage)
-        for key in ["tp", "fp", "fn", "tn", "ignored_unknown"]:
-            batch_summary["point_confusion_summary"][key] += int(point_confusion.get(key, 0))
+        batch_summary["window_status_counts"][eval_status] = int(batch_summary["window_status_counts"].get(eval_status, 0)) + 1
+        if eval_status == "evaluated" and point_confusion is not None:
+            batch_summary["evaluated_windows"] += 1
+            for key in ["tp", "fp", "fn", "tn", "ignored_unknown"]:
+                batch_summary["point_confusion_summary"][key] += int(point_confusion.get(key, 0))
+        else:
+            batch_summary["excluded_windows"] += 1
 
         print("----------------------------------------")
         print(
-            f"KPI: {kpi_id} | Window {window_idx} | "
+            f"KPI: {kpi_id} | Window {window_idx} | Eval: {eval_status} | "
             f"pred_points={int(np.sum(pred_label_window))} | gt_points={int(np.sum(gt_label_window))}"
         )
         print(f"[LLM] Spans: {valid_spans}")
@@ -1380,6 +1736,7 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
 
     print("\nPoint-Level Confusion Summary:", batch_summary["point_confusion_summary"])
     print("Point-Level Metrics:", batch_summary["point_metrics"])
+    print("Window Status Counts:", batch_summary["window_status_counts"])
     print(f"Experiment completed. Log saved to: {final_log_path}")
 
 

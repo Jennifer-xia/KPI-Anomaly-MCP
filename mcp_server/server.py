@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from mcp_server.schemas.classification import AnomalyClassificationResult
 
 mcp = FastMCP("mcp-anomaly-server")
+MatrixInput = List[List[Optional[float]]]
 
 # ============================================================
 # EXPERT FIX: Strong Typing Schema Definitions for Univariate Tools
@@ -211,18 +212,21 @@ _CLASSIFY_ANOMALY_EVENT = _resolve_callable(
 @mcp.tool(name="pre_resample")
 def pre_resample(
     timestamps_ms: List[int],
-    values: List[List[float]],
+    values: MatrixInput,
     target_interval_sec: float = 60.0,
     max_gap_sec: float = 300.0,
+    target_timestamps_ms: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
     """
     [PHASE 2: PREPROCESSING] Fills missing points and, when needed, rebuilds a regular time grid.
     Use this tool when Phase 1 indicates NaN placeholders, missing timestamps, or uneven sampling intervals.
     Args:
         timestamps_ms: List of original timestamps.
-        values: 2D list of original data matrix.
+        values: 2D list of original data matrix. `null` placeholders are allowed and will be treated as NaN.
         target_interval_sec: Target sampling interval in seconds. Defaults to 60 for KPI daily windows.
         max_gap_sec: Maximum gap to interpolate across. Larger gaps remain NaN.
+        target_timestamps_ms: Optional explicit target timestamps. When provided, interpolation projects onto this
+            fixed target window instead of rebuilding a fresh range from the source min/max.
     Returns:
         JSON object containing regularized 'timestamps_ms' and interpolated 'X'.
     """
@@ -233,6 +237,7 @@ def pre_resample(
             "values": values,
             "target_interval_sec": target_interval_sec,
             "max_gap_sec": max_gap_sec,
+            "target_timestamps_ms": target_timestamps_ms,
         },
     )
     return _to_dict_result(out)
@@ -240,7 +245,7 @@ def pre_resample(
 
 @mcp.tool(name="pre_smooth")
 def pre_smooth(
-    values: List[List[float]],
+    values: MatrixInput,
     method: str = "moving_average",
     window: int = 5,
     alpha: float = 0.3,
@@ -250,7 +255,7 @@ def pre_smooth(
     [PHASE 2: PREPROCESSING] Applies smoothing as a REAL transformation step.
     Use this tool when Phase 1 indicates noisy fluctuations or when local abnormal clusters may be hidden in noise. If you want downstream detectors to operate on the residual-transformed signal, set return_residual=True.
     Args:
-        values: 2D list of original data matrix.
+        values: 2D list of original data matrix. `null` placeholders are allowed and will be treated as NaN.
         method: Smoothing method ('moving_average', etc.).
         window: Window size for moving average.
         alpha: Smoothing factor for EMA.
@@ -273,7 +278,7 @@ def pre_smooth(
 
 @mcp.tool(name="extract_features_basic")
 def extract_features_basic(
-    X: List[List[float]],
+    X: MatrixInput,
     timestamps_ms: Optional[List[int]] = None,
     config: Optional[BasicFeaturesConfig] = None,
 ) -> Dict[str, Any]:
@@ -281,7 +286,7 @@ def extract_features_basic(
     [PHASE 1: MACRO PROFILING] Extracts MACRO statistical summaries from the time-series window.
     MUST be the first tool called. Provides essential routing features like 'diff_std' and 'lag-1 autocorrelation'.
     Args:
-        X: 2D list of raw data matrix.
+        X: 2D list of raw data matrix. `null` placeholders are allowed and will be treated as NaN.
         timestamps_ms: Optional timestamps.
         config: Optional configuration object.
     Returns:
@@ -310,7 +315,7 @@ def extract_features_basic(
 
 @mcp.tool(name="detect_zscore")
 def detect_zscore(
-    X: List[List[float]],
+    X: MatrixInput,
     timestamps_ms: Optional[List[int]] = None,
     config: Optional[ZScoreConfig] = None,
 ) -> Dict[str, Any]:
@@ -318,7 +323,8 @@ def detect_zscore(
     [PHASE 3: DETECTION] Local robust z-score burst detector.
     Highly effective for direct local abnormal clusters or short spike bursts that should produce formal >=3-point event evidence under the paper's strict scheme B.
     Args:
-        X: 2D list of univariate data.
+        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
+            preprocessing to have resolved missing points first.
         timestamps_ms: Optional timestamps.
         config: Configuration containing empirical quantile threshold.
     Returns:
@@ -335,7 +341,7 @@ def detect_zscore(
 
 @mcp.tool(name="detect_mean_shift")
 def detect_mean_shift(
-    X: List[List[float]],
+    X: MatrixInput,
     timestamps_ms: Optional[List[int]] = None,
     config: Optional[MeanShiftConfig] = None,
 ) -> Dict[str, Any]:
@@ -343,7 +349,8 @@ def detect_mean_shift(
     [PHASE 3: DETECTION] Localized mean-shift / plateau detector.
     Highly effective for abrupt baseline changes, plateaus, and regime shifts. Returns localized event spans rather than treating the whole suffix as abnormal by default.
     Args:
-        X: 2D list of univariate data.
+        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
+            preprocessing to have resolved missing points first.
         timestamps_ms: Optional timestamps.
         config: Configuration containing drift threshold.
     Returns:
@@ -360,7 +367,7 @@ def detect_mean_shift(
 
 @mcp.tool(name="detect_sr")
 def detect_sr(
-    X: List[List[float]],
+    X: MatrixInput,
     timestamps_ms: Optional[List[int]] = None,
     config: Optional[SRConfig] = None,
 ) -> Dict[str, Any]:
@@ -368,7 +375,8 @@ def detect_sr(
     [PHASE 3: DETECTION] Spectral Residual (SOTA) Pattern Detector.
     Highly effective for identifying structural pattern destruction or periodicity anomalies using Fourier Transforms.
     Args:
-        X: 2D list of univariate data.
+        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
+            preprocessing to have resolved missing points first.
         timestamps_ms: Optional timestamps.
         config: Configuration containing saliency map threshold.
     Returns:
@@ -385,7 +393,7 @@ def detect_sr(
 
 @mcp.tool(name="detect_ar")
 def detect_ar(
-    X: List[List[float]],
+    X: MatrixInput,
     timestamps_ms: Optional[List[int]] = None,
     config: Optional[ARConfig] = None,
 ) -> Dict[str, Any]:
@@ -393,7 +401,8 @@ def detect_ar(
     [PHASE 3: DETECTION] AutoRegression (AR) temporal-break detector.
     Prefer this when lag-1 autocorrelation is truly strong and the signal behaves like a smooth trend whose dynamics might break.
     Args:
-        X: 2D list of univariate data.
+        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
+            preprocessing to have resolved missing points first.
         timestamps_ms: Optional timestamps.
         config: Configuration containing lag order (p) and residual threshold.
     Returns:
@@ -410,7 +419,7 @@ def detect_ar(
 
 @mcp.tool(name="detect_prophet")
 def detect_prophet(
-    X: List[List[float]],
+    X: MatrixInput,
     timestamps_ms: Optional[List[int]] = None,
     config: Optional[ProphetConfig] = None,
 ) -> Dict[str, Any]:
@@ -418,7 +427,8 @@ def detect_prophet(
     [PHASE 3: DETECTION] Prophet forecast-residual detector.
     Prefer this when the window resembles a piecewise trend or expected-trend breakage better judged through forecast residuals rather than raw level alone.
     Args:
-        X: 2D list of univariate data.
+        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
+            preprocessing to have resolved missing points first.
         timestamps_ms: Optional timestamps.
         config: Configuration containing Prophet residual threshold and changepoint sensitivity.
     Returns:
