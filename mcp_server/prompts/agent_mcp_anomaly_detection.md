@@ -34,21 +34,52 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
 
 ## Decision Policy
 1. Prefer precision over over-reporting. Borderline evidence should default to no anomaly.
-2. Formal anomalous spans should be supported by detector or classification tool evidence. Raw morphology may guide routing and explanation, but should not by itself create a reported span.
-3. Do not invent long spans merely because the head and tail of the window differ.
-4. A valid anomaly run must contain at least 3 anomalous OBSERVED points.
+2. Separate TOOL-SUPPORTED CORE EVIDENCE from FINAL REPORTED LABEL SPANS.
+3. Formal reported spans must remain anchored to detector or classification evidence. Raw morphology may guide routing, suppression, and limited boundary adjustment, but it must not by itself create an unanchored reported span.
+4. In general, a reported anomaly span should contain at least 3 anomalous OBSERVED points.
 5. Missing placeholder points do not count toward those 3 points, and they do not invalidate continuity across observed anomalous points.
 6. If preprocessing leaves unresolved missing placeholders, do not call detectors. Submit an empty-span verdict and state that the window is excluded from formal point-level evaluation.
+7. Allowed label-alignment actions after tool evidence is gathered:
+   - Boundary suppression: If a short span touches the window boundary and only weak single-detector support exists, suppress it rather than reporting it.
+   - Shoulder expansion: If a tool-supported core span is clearly embedded inside a broader abrupt drop-and-recovery or rise-and-recovery shape, you may extend the final reported span by at most 1-2 OBSERVED points on each side.
+   - Top-point reconstruction: If no formal evidence span exists but a detector returns an extremely strong top_point and nearby OBSERVED points form a consistent abnormal recovery fragment, you may reconstruct one short reported span anchored to that top_point.
+8. Every final reported span must have an explicit basis type:
+   - `direct_evidence`
+   - `shoulder_expansion`
+   - `top_point_reconstruction`
+9. Never report a span that has no tool anchor.
+10. Do not invent long spans merely because the head and tail of the window differ.
 
 ## Output Rules
 When you call `submit_final_verdict`, return:
 - `analysis_rationale`
 - `inferred_anomaly_types`
 - `used_tools_summary`
+- `evidence_spans`
+- `suppressed_evidence_spans`
 - `anomalous_spans`
+- `span_decisions`
 
-`anomalous_spans` must use closed dense-window intervals `[l, r]` with `0 <= l <= r <= 119`.
+`evidence_spans`, `suppressed_evidence_spans`, and `anomalous_spans` must use closed dense-window intervals `[l, r]` with `0 <= l <= r <= 119`.
 Detector tools may return half-open spans `[start, end)`. If you reuse them, convert them into closed intervals `[start, end - 1]`.
+
+Semantic rule:
+- `evidence_spans`: tool-supported core spans that directly anchor one or more final reported spans.
+- `suppressed_evidence_spans`: tool-supported spans that you intentionally decided NOT to report after reviewing the raw series.
+- Do not put a suppressed span into `evidence_spans` if `anomalous_spans` is empty.
+
+`span_decisions` must contain one record for every reported span in `anomalous_spans`.
+Each record must include:
+- `reported_span`
+- `basis_type`
+- `supporting_tools`
+- `reason`
+
+Use these additional fields when applicable:
+- `anchor_span`
+- `anchor_top_point`
+- `left_observed_extension`
+- `right_observed_extension`
 
 If no anomaly is supported, return:
 ```json
@@ -56,7 +87,10 @@ If no anomaly is supported, return:
   "analysis_rationale": "...",
   "inferred_anomaly_types": [],
   "used_tools_summary": ["extract_features_basic"],
-  "anomalous_spans": []
+  "evidence_spans": [],
+  "suppressed_evidence_spans": [],
+  "anomalous_spans": [],
+  "span_decisions": []
 }
 ```
 

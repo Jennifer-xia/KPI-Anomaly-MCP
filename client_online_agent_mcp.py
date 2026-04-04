@@ -110,6 +110,22 @@ FINAL_VERDICT_SCHEMA = {
             "items": {"type": "string"},
             "description": "Tools actually called during this sequential analysis.",
         },
+        "evidence_spans": {
+            "type": "array",
+            "items": {
+                "type": "array",
+                "items": {"type": "integer"},
+            },
+            "description": "Tool-supported core evidence spans before any label-alignment adjustment. Use dense closed intervals [l, r]. Empty array [] if no formal evidence span exists.",
+        },
+        "suppressed_evidence_spans": {
+            "type": "array",
+            "items": {
+                "type": "array",
+                "items": {"type": "integer"},
+            },
+            "description": "Tool-supported spans that were intentionally suppressed from final reporting after raw-series review. Use dense closed intervals [l, r].",
+        },
         "anomalous_spans": {
             "type": "array",
             "items": {
@@ -118,12 +134,64 @@ FINAL_VERDICT_SCHEMA = {
             },
             "description": "A 2D array of anomalous dense-window point intervals, e.g., [[10, 15], [99, 103]]. Indices must strictly be in [0, 119]. Empty array [] if no anomaly.",
         },
+        "span_decisions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "reported_span": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": "Final reported dense closed interval [l, r].",
+                    },
+                    "basis_type": {
+                        "type": "string",
+                        "description": "One of: direct_evidence, shoulder_expansion, top_point_reconstruction.",
+                    },
+                    "anchor_span": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": "Dense closed interval [l, r] of the tool-supported core span used as the anchor.",
+                    },
+                    "anchor_top_point": {
+                        "type": "integer",
+                        "description": "Dense index of the detector top point used as the anchor for top_point_reconstruction.",
+                    },
+                    "supporting_tools": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Tools that support this final span.",
+                    },
+                    "left_observed_extension": {
+                        "type": "integer",
+                        "description": "How many observed points the final span extends to the left beyond the anchor span.",
+                    },
+                    "right_observed_extension": {
+                        "type": "integer",
+                        "description": "How many observed points the final span extends to the right beyond the anchor span.",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Short explanation of why this span was kept, expanded, or reconstructed.",
+                    },
+                },
+                "required": [
+                    "reported_span",
+                    "basis_type",
+                    "supporting_tools",
+                    "reason",
+                ],
+            },
+            "description": "Per-final-span justification records that explain how tool evidence and raw-shape review produced the reported spans.",
+        },
     },
     "required": [
         "analysis_rationale",
         "inferred_anomaly_types",
         "used_tools_summary",
+        "evidence_spans",
         "anomalous_spans",
+        "span_decisions",
     ],
 }
 
@@ -131,11 +199,69 @@ FINAL_VERDICT_SCHEMA = {
 # ============================================================
 # Utilities
 # ============================================================
+def _make_empty_final_verdict(
+    analysis_rationale: str,
+    used_tools_summary: List[str],
+    *,
+    inferred_anomaly_types: Optional[List[str]] = None,
+    evidence_spans: Optional[List[List[int]]] = None,
+    suppressed_evidence_spans: Optional[List[List[int]]] = None,
+    anomalous_spans: Optional[List[List[int]]] = None,
+    span_decisions: Optional[List[Dict[str, Any]]] = None,
+    extra_fields: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {
+        "analysis_rationale": str(analysis_rationale),
+        "inferred_anomaly_types": copy.deepcopy(inferred_anomaly_types or []),
+        "used_tools_summary": copy.deepcopy(used_tools_summary),
+        "evidence_spans": copy.deepcopy(evidence_spans or []),
+        "suppressed_evidence_spans": copy.deepcopy(suppressed_evidence_spans or []),
+        "anomalous_spans": copy.deepcopy(anomalous_spans or []),
+        "span_decisions": copy.deepcopy(span_decisions or []),
+    }
+    if extra_fields:
+        payload.update(copy.deepcopy(extra_fields))
+    return payload
+
+
+def _compress_top_point(top_point: Any) -> Any:
+    if not isinstance(top_point, dict):
+        return top_point
+    out: Dict[str, Any] = {}
+    for key in ["t_index", "score", "z", "timestamp_ms"]:
+        if key in top_point:
+            out[key] = _compress_payload(top_point[key])
+    return out
+
+
+def _compress_details(details: Any) -> Any:
+    if not isinstance(details, dict):
+        return details
+    allowed_keys = {
+        "segment_length_points",
+        "changepoint_index",
+        "delta",
+        "z_threshold",
+        "baseline_mode",
+        "left_mean",
+        "right_mean",
+        "reason",
+        "input_mode",
+        "event_type",
+        "detector",
+        "duration_points",
+        "duration_ms",
+    }
+    out: Dict[str, Any] = {}
+    for key, value in details.items():
+        if key in allowed_keys:
+            out[key] = _compress_payload(value)
+    return out
+
+
 def _compress_payload(payload: Any) -> Any:
     if isinstance(payload, dict):
         keys_to_drop = {
-            "details",
-            "top_point",
             "X",
             "X_resampled",
             "residual",
@@ -150,7 +276,18 @@ def _compress_payload(payload: Any) -> Any:
             "tail_mean",
             "z_per_dim",
         }
-        return {k: _compress_payload(v) for k, v in payload.items() if k not in keys_to_drop}
+        out: Dict[str, Any] = {}
+        for k, v in payload.items():
+            if k in keys_to_drop:
+                continue
+            if k == "top_point":
+                out[k] = _compress_top_point(v)
+                continue
+            if k == "details":
+                out[k] = _compress_details(v)
+                continue
+            out[k] = _compress_payload(v)
+        return out
     if isinstance(payload, list):
         if len(payload) > 10 and all(isinstance(x, (int, float)) for x in payload[:5]):
             return [_compress_payload(x) for x in payload[:5]] + [
@@ -433,6 +570,388 @@ def _normalize_predicted_spans(
     return merged, warnings
 
 
+def _normalize_span_decisions(
+    raw_decisions: Any,
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    normalized: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+
+    if raw_decisions is None:
+        return [], []
+    if not isinstance(raw_decisions, list):
+        return [], ["span_decisions is not a list"]
+
+    for idx, item in enumerate(raw_decisions):
+        if not isinstance(item, dict):
+            warnings.append(f"span_decisions[{idx}] is not a dict")
+            continue
+
+        reported_span_raw = item.get("reported_span")
+        reported_span_list, reported_warnings = _normalize_predicted_spans(
+            [reported_span_raw],
+            window_points=window_points,
+        )
+        if reported_warnings:
+            warnings.extend([f"span_decisions[{idx}].reported_span: {w}" for w in reported_warnings])
+        if len(reported_span_list) != 1:
+            warnings.append(f"span_decisions[{idx}] has invalid reported_span")
+            continue
+
+        anchor_span_raw = item.get("anchor_span")
+        anchor_span: Optional[List[int]] = None
+        if anchor_span_raw is not None:
+            anchor_span_list, anchor_warnings = _normalize_predicted_spans(
+                [anchor_span_raw],
+                window_points=window_points,
+            )
+            if anchor_warnings:
+                warnings.extend([f"span_decisions[{idx}].anchor_span: {w}" for w in anchor_warnings])
+            if len(anchor_span_list) == 1:
+                anchor_span = anchor_span_list[0]
+            else:
+                warnings.append(f"span_decisions[{idx}] has invalid anchor_span")
+
+        anchor_top_point = item.get("anchor_top_point")
+        if anchor_top_point is not None:
+            try:
+                anchor_top_point = int(anchor_top_point)
+            except Exception:
+                warnings.append(f"span_decisions[{idx}] has invalid anchor_top_point")
+                anchor_top_point = None
+            else:
+                if not (0 <= int(anchor_top_point) < window_points):
+                    warnings.append(f"span_decisions[{idx}] anchor_top_point is outside [0, {window_points - 1}]")
+                    anchor_top_point = None
+
+        supporting_tools_raw = item.get("supporting_tools", [])
+        supporting_tools: List[str] = []
+        if isinstance(supporting_tools_raw, list):
+            for tool_name in supporting_tools_raw:
+                if isinstance(tool_name, str) and tool_name.strip():
+                    supporting_tools.append(tool_name.strip())
+        else:
+            warnings.append(f"span_decisions[{idx}] supporting_tools is not a list")
+
+        try:
+            left_observed_extension = int(item.get("left_observed_extension", 0))
+        except Exception:
+            left_observed_extension = 0
+            warnings.append(f"span_decisions[{idx}] has invalid left_observed_extension")
+
+        try:
+            right_observed_extension = int(item.get("right_observed_extension", 0))
+        except Exception:
+            right_observed_extension = 0
+            warnings.append(f"span_decisions[{idx}] has invalid right_observed_extension")
+
+        basis_type = str(item.get("basis_type", "")).strip()
+        reason = str(item.get("reason", "")).strip()
+        normalized.append(
+            {
+                "reported_span": reported_span_list[0],
+                "basis_type": basis_type,
+                "anchor_span": anchor_span,
+                "anchor_top_point": anchor_top_point,
+                "supporting_tools": supporting_tools,
+                "left_observed_extension": left_observed_extension,
+                "right_observed_extension": right_observed_extension,
+                "reason": reason,
+            }
+        )
+
+    return normalized, warnings
+
+
+def _normalize_event_span(
+    raw_span: Any,
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Optional[List[int]]:
+    if not isinstance(raw_span, dict):
+        return None
+    try:
+        start = int(raw_span.get("start"))
+        end = int(raw_span.get("end"))
+    except Exception:
+        return None
+    closed = [start, end - 1]
+    normalized, _warnings = _normalize_predicted_spans([closed], window_points=window_points)
+    if len(normalized) != 1:
+        return None
+    return normalized[0]
+
+
+def _span_key(span: List[int]) -> Tuple[int, int]:
+    return (int(span[0]), int(span[1]))
+
+
+def _extract_tool_evidence_catalog(
+    trace: List[Dict[str, Any]],
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Dict[str, Any]:
+    event_records: List[Dict[str, Any]] = []
+    top_points: List[Dict[str, Any]] = []
+    tool_names: List[str] = []
+
+    for item in trace:
+        if not isinstance(item, dict):
+            continue
+        if item.get("stage") != "agent_call":
+            continue
+        tool_name = item.get("tool_name")
+        if isinstance(tool_name, str) and tool_name:
+            tool_names.append(tool_name)
+        tool_result = item.get("tool_result")
+        if not isinstance(tool_result, dict):
+            continue
+
+        result_top_point = tool_result.get("top_point")
+        if isinstance(result_top_point, dict):
+            t_index = result_top_point.get("t_index")
+            try:
+                if t_index is not None:
+                    top_points.append(
+                        {
+                            "tool_name": tool_name,
+                            "t_index": int(t_index),
+                            "score": result_top_point.get("score"),
+                            "z": result_top_point.get("z"),
+                        }
+                    )
+            except Exception:
+                pass
+
+        events = tool_result.get("events")
+        if not isinstance(events, list):
+            continue
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            event_span = _normalize_event_span(event.get("span"), window_points=window_points)
+            event_top_point = event.get("top_point")
+            event_top_index: Optional[int] = None
+            if isinstance(event_top_point, dict):
+                try:
+                    if event_top_point.get("t_index") is not None:
+                        event_top_index = int(event_top_point.get("t_index"))
+                        top_points.append(
+                            {
+                                "tool_name": tool_name,
+                                "t_index": event_top_index,
+                                "score": event_top_point.get("score"),
+                                "z": event_top_point.get("z"),
+                            }
+                        )
+                except Exception:
+                    event_top_index = None
+            event_records.append(
+                {
+                    "tool_name": tool_name,
+                    "span": event_span,
+                    "top_point_index": event_top_index,
+                    "event_type": event.get("event_type"),
+                    "score": event.get("score"),
+                }
+            )
+
+    exact_event_spans: List[List[int]] = []
+    seen_spans = set()
+    for event in event_records:
+        span = event.get("span")
+        if not isinstance(span, list) or len(span) < 2:
+            continue
+        key = _span_key(span)
+        if key in seen_spans:
+            continue
+        seen_spans.add(key)
+        exact_event_spans.append([int(span[0]), int(span[1])])
+
+    return {
+        "event_records": event_records,
+        "exact_event_spans": exact_event_spans,
+        "top_points": top_points,
+        "tool_names": sorted({name for name in tool_names if isinstance(name, str) and name}),
+    }
+
+
+def _count_observed_points_between(
+    observed_mask_dense: np.ndarray,
+    left: int,
+    right: int,
+) -> int:
+    arr = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1)
+    if left > right:
+        return 0
+    left = max(0, int(left))
+    right = min(int(arr.shape[0]) - 1, int(right))
+    if left > right:
+        return 0
+    return int(np.sum(arr[left : right + 1] == 1))
+
+
+def _validate_llm_span_alignment(
+    *,
+    verdict: Dict[str, Any],
+    trace: List[Dict[str, Any]],
+    observed_mask_window: np.ndarray,
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Dict[str, Any]:
+    warnings: List[str] = []
+    errors: List[str] = []
+    catalog = _extract_tool_evidence_catalog(trace, window_points=window_points)
+
+    for required_key in [
+        "analysis_rationale",
+        "inferred_anomaly_types",
+        "used_tools_summary",
+        "evidence_spans",
+        "anomalous_spans",
+        "span_decisions",
+    ]:
+        if required_key not in verdict:
+            errors.append(f"final verdict is missing required field '{required_key}'")
+
+    evidence_spans, evidence_warnings = _normalize_predicted_spans(
+        verdict.get("evidence_spans", []),
+        window_points=window_points,
+    )
+    suppressed_evidence_spans, suppressed_warnings = _normalize_predicted_spans(
+        verdict.get("suppressed_evidence_spans", []),
+        window_points=window_points,
+    )
+    final_spans, final_warnings = _normalize_predicted_spans(
+        verdict.get("anomalous_spans", []),
+        window_points=window_points,
+    )
+    span_decisions, decision_warnings = _normalize_span_decisions(
+        verdict.get("span_decisions", []),
+        window_points=window_points,
+    )
+
+    warnings.extend([f"evidence_spans: {w}" for w in evidence_warnings])
+    warnings.extend([f"suppressed_evidence_spans: {w}" for w in suppressed_warnings])
+    warnings.extend([f"anomalous_spans: {w}" for w in final_warnings])
+    warnings.extend([f"span_decisions: {w}" for w in decision_warnings])
+
+    allowed_basis_types = {"direct_evidence", "shoulder_expansion", "top_point_reconstruction"}
+    exact_event_span_keys = {_span_key(span) for span in catalog["exact_event_spans"]}
+    top_point_indices = {
+        int(item["t_index"])
+        for item in catalog["top_points"]
+        if isinstance(item, dict) and item.get("t_index") is not None
+    }
+    tool_names = set(catalog["tool_names"])
+
+    for span in evidence_spans:
+        if _span_key(span) not in exact_event_span_keys:
+            errors.append(f"evidence_span {span} is not anchored to any detector event span")
+
+    for span in suppressed_evidence_spans:
+        if _span_key(span) not in exact_event_span_keys:
+            errors.append(f"suppressed_evidence_span {span} is not anchored to any detector event span")
+
+    final_span_keys = [_span_key(span) for span in final_spans]
+    decision_span_keys = [_span_key(item["reported_span"]) for item in span_decisions]
+    if (not final_spans) and evidence_spans:
+        errors.append("when anomalous_spans is empty, tool-supported spans should be reported in suppressed_evidence_spans, not evidence_spans")
+    if len(final_span_keys) != len(set(final_span_keys)):
+        errors.append("anomalous_spans contains duplicate spans")
+    if len(decision_span_keys) != len(set(decision_span_keys)):
+        errors.append("span_decisions contains duplicate reported_span entries")
+    if set(final_span_keys) != set(decision_span_keys):
+        errors.append("span_decisions must provide exactly one record for each anomalous_span")
+
+    for item in span_decisions:
+        basis_type = item.get("basis_type")
+        reported_span = item.get("reported_span")
+        anchor_span = item.get("anchor_span")
+        anchor_top_point = item.get("anchor_top_point")
+        supporting_tools = item.get("supporting_tools", [])
+        reason = item.get("reason", "")
+
+        if basis_type not in allowed_basis_types:
+            errors.append(f"reported_span {reported_span} has invalid basis_type '{basis_type}'")
+            continue
+        if not isinstance(reason, str) or not reason.strip():
+            errors.append(f"reported_span {reported_span} is missing a non-empty reason")
+        if not isinstance(supporting_tools, list) or not supporting_tools:
+            errors.append(f"reported_span {reported_span} is missing supporting_tools")
+        else:
+            unknown_tools = [name for name in supporting_tools if name not in tool_names]
+            if unknown_tools:
+                errors.append(
+                    f"reported_span {reported_span} references supporting_tools not present in trace: {unknown_tools}"
+                )
+
+        if basis_type == "direct_evidence":
+            if _span_key(reported_span) not in {_span_key(span) for span in evidence_spans}:
+                errors.append(
+                    f"direct_evidence reported_span {reported_span} must exactly match one evidence_span"
+                )
+            if anchor_span is not None and _span_key(anchor_span) != _span_key(reported_span):
+                errors.append(
+                    f"direct_evidence reported_span {reported_span} must not change span boundaries relative to anchor_span"
+                )
+
+        elif basis_type == "shoulder_expansion":
+            if anchor_span is None:
+                errors.append(f"shoulder_expansion reported_span {reported_span} requires anchor_span")
+                continue
+            if _span_key(anchor_span) not in {_span_key(span) for span in evidence_spans}:
+                errors.append(
+                    f"shoulder_expansion anchor_span {anchor_span} is not present in evidence_spans"
+                )
+                continue
+            if not (reported_span[0] <= anchor_span[0] and reported_span[1] >= anchor_span[1]):
+                errors.append(
+                    f"shoulder_expansion reported_span {reported_span} must contain anchor_span {anchor_span}"
+                )
+                continue
+            left_extension = _count_observed_points_between(
+                observed_mask_window,
+                reported_span[0],
+                anchor_span[0] - 1,
+            )
+            right_extension = _count_observed_points_between(
+                observed_mask_window,
+                anchor_span[1] + 1,
+                reported_span[1],
+            )
+            if left_extension > 2 or right_extension > 2:
+                errors.append(
+                    f"shoulder_expansion reported_span {reported_span} extends too far beyond anchor_span {anchor_span}"
+                )
+
+        elif basis_type == "top_point_reconstruction":
+            if anchor_top_point is None:
+                errors.append(f"top_point_reconstruction reported_span {reported_span} requires anchor_top_point")
+                continue
+            if int(anchor_top_point) not in top_point_indices:
+                errors.append(
+                    f"top_point_reconstruction reported_span {reported_span} anchor_top_point={anchor_top_point} "
+                    "is not anchored to any detector top_point"
+                )
+            if not (reported_span[0] <= int(anchor_top_point) <= reported_span[1]):
+                errors.append(
+                    f"top_point_reconstruction reported_span {reported_span} must contain anchor_top_point={anchor_top_point}"
+                )
+            if _count_observed_points_between(observed_mask_window, reported_span[0], reported_span[1]) > 4:
+                errors.append(
+                    f"top_point_reconstruction reported_span {reported_span} is too long for a short-fragment reconstruction"
+                )
+
+    return {
+        "passed": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "normalized_evidence_spans": evidence_spans,
+        "normalized_suppressed_evidence_spans": suppressed_evidence_spans,
+        "normalized_final_spans": final_spans,
+        "normalized_span_decisions": span_decisions,
+        "tool_evidence_catalog": catalog,
+    }
+
+
 def _try_extract_preprocessed_window(
     parsed_result: Any,
 ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[List[int]], Optional[str]]:
@@ -534,7 +1053,9 @@ def _try_parse_final_verdict_from_content(content: Any) -> Optional[Dict[str, An
             "analysis_rationale",
             "inferred_anomaly_types",
             "used_tools_summary",
+            "evidence_spans",
             "anomalous_spans",
+            "span_decisions",
         }
         if required.issubset(set(parsed.keys())):
             return parsed
@@ -1000,18 +1521,18 @@ class QwenMCPAgentRunner:
                     "Bypassing LLM to prevent hallucination."
                 )
 
-                final_verdict = {
-                    "thought_process": (
-                        "System bypassed LLM: The univariate data window exhibits a standard deviation "
-                        f"below the configured flatline threshold ({DEFAULT_FLATLINE_STD_THRESHOLD:.2e}), "
-                        "indicating a near-flatline or micro-noise state. In server metrics, this is treated "
-                        "as a normal dormant or inactive regime unless stronger external evidence exists."
-                    ),
-                    "analysis_rationale": "System Auto-Verdict: Near-zero variance flatline detected. No temporal dynamics available for anomaly detection.",
-                    "inferred_anomaly_types": [],
-                    "used_tools_summary": ["system_variance_short_circuit"],
-                    "anomalous_spans": [],
-                }
+                final_verdict = _make_empty_final_verdict(
+                    "System Auto-Verdict: Near-zero variance flatline detected. No temporal dynamics available for anomaly detection.",
+                    ["system_variance_short_circuit"],
+                    extra_fields={
+                        "thought_process": (
+                            "System bypassed LLM: The univariate data window exhibits a standard deviation "
+                            f"below the configured flatline threshold ({DEFAULT_FLATLINE_STD_THRESHOLD:.2e}), "
+                            "indicating a near-flatline or micro-noise state. In server metrics, this is treated "
+                            "as a normal dormant or inactive regime unless stronger external evidence exists."
+                        )
+                    },
+                )
 
                 cycles.append(
                     {
@@ -1182,8 +1703,9 @@ class QwenMCPAgentRunner:
                             "content": (
                                 "System Directive: Missing placeholders still remain unresolved after preprocessing. "
                                 "Detection tools are disabled because downstream detectors must only see detector-ready finite inputs. "
-                                "You MUST call 'submit_final_verdict' now. Return anomalous_spans=[] and explain that this window is excluded "
-                                "from formal point-level evaluation due unresolved missing points. Do NOT invent or overwrite X/values/timestamps."
+                                "You MUST call 'submit_final_verdict' now. Return evidence_spans=[], suppressed_evidence_spans=[], "
+                                "anomalous_spans=[], span_decisions=[] and explain that this window is excluded from formal point-level "
+                                "evaluation due unresolved missing points. Do NOT invent or overwrite X/values/timestamps."
                             ),
                         }
                     )
@@ -1197,8 +1719,10 @@ class QwenMCPAgentRunner:
                             "content": (
                                 "System Warning: This is your FINAL turn. You have exhausted your investigation quota. "
                                 "You MUST call 'submit_final_verdict' now based on the gathered evidence. All other tools are physically disabled. "
-                                "IMPORTANT SPAN RULE: detector tool event spans use half-open format [start, end), but your final anomalous_spans must use closed intervals [l, r]. "
-                                "If you reuse a detector event span, convert [start, end) into [start, end-1]."
+                                "IMPORTANT SPAN RULE: detector tool event spans use half-open format [start, end), but your final "
+                                "evidence_spans and anomalous_spans must use closed intervals [l, r]. If you reuse a detector event span, "
+                                "convert [start, end) into [start, end-1]. Your final verdict must include evidence_spans, anomalous_spans, "
+                                "and span_decisions."
                             ),
                         }
                     )
@@ -1242,13 +1766,11 @@ class QwenMCPAgentRunner:
                         await asyncio.sleep(wait_time)
 
                 if resp is None:
-                    final_verdict = {
-                        "analysis_rationale": f"Window-level runtime failure: LLM API connection or completion error: {llm_call_fatal_error}",
-                        "inferred_anomaly_types": [],
-                        "used_tools_summary": ["runtime_error_llm_api"],
-                        "anomalous_spans": [],
-                        "runtime_error": llm_call_fatal_error or "unknown_llm_api_error",
-                    }
+                    final_verdict = _make_empty_final_verdict(
+                        f"Window-level runtime failure: LLM API connection or completion error: {llm_call_fatal_error}",
+                        ["runtime_error_llm_api"],
+                        extra_fields={"runtime_error": llm_call_fatal_error or "unknown_llm_api_error"},
+                    )
                     run_log_trace.append(
                         {
                             "stage": "runtime_error",
@@ -1311,7 +1833,8 @@ class QwenMCPAgentRunner:
                                 "content": (
                                     "System Protocol Warning: Plain text is not a valid termination action in this environment. "
                                     "You must continue the state machine by calling exactly one tool. "
-                                    "If you have enough evidence, call 'submit_final_verdict'. Otherwise call one detector or classifier tool."
+                                    "If you have enough evidence, call 'submit_final_verdict' with evidence_spans, anomalous_spans, and "
+                                    "span_decisions. Otherwise call one detector or classifier tool."
                                 ),
                             }
                         )
@@ -1319,16 +1842,14 @@ class QwenMCPAgentRunner:
 
                     print("   [Agent] Final turn ended without any valid tool call or final verdict.")
                     incomplete_verdict_reason = "llm_stopped_without_tool_call_or_final_verdict"
-                    final_verdict = {
-                        "analysis_rationale": (
+                    final_verdict = _make_empty_final_verdict(
+                        (
                             "Window excluded because the LLM stopped issuing tool calls and did not submit a valid final verdict "
                             "within the allowed turns."
                         ),
-                        "inferred_anomaly_types": [],
-                        "used_tools_summary": ["incomplete_verdict"],
-                        "anomalous_spans": [],
-                        "incomplete_verdict": incomplete_verdict_reason,
-                    }
+                        ["incomplete_verdict"],
+                        extra_fields={"incomplete_verdict": incomplete_verdict_reason},
+                    )
                     break
 
                 if len(tool_calls) > 1:
@@ -1391,16 +1912,14 @@ class QwenMCPAgentRunner:
                         turn_trace["error"] = protocol_violation_reason
                         run_log_trace.append(turn_trace)
                         print(f"   [Agent] Protocol violation intercepted: {protocol_violation_reason}")
-                        final_verdict = {
-                            "analysis_rationale": (
+                        final_verdict = _make_empty_final_verdict(
+                            (
                                 "Window attempt aborted because the LLM tried to override client-owned data arrays or timestamps. "
                                 "This attempt is excluded and should be retried from a fresh state."
                             ),
-                            "inferred_anomaly_types": [],
-                            "used_tools_summary": ["protocol_violation_client_owned_fields"],
-                            "anomalous_spans": [],
-                            "protocol_violation": protocol_violation_reason,
-                        }
+                            ["protocol_violation_client_owned_fields"],
+                            extra_fields={"protocol_violation": protocol_violation_reason},
+                        )
                         incomplete_verdict_reason = None
                         break
                     turn_trace["client_ignored_owned_fields"] = client_owned_fields
@@ -1545,15 +2064,11 @@ class QwenMCPAgentRunner:
                 and incomplete_verdict_reason is None
             ):
                 incomplete_verdict_reason = "max_turns_reached_without_valid_final_verdict"
-                final_verdict = {
-                    "analysis_rationale": (
-                        "Window excluded because the state machine exhausted the allowed turns without receiving a valid final verdict."
-                    ),
-                    "inferred_anomaly_types": [],
-                    "used_tools_summary": ["incomplete_verdict"],
-                    "anomalous_spans": [],
-                    "incomplete_verdict": incomplete_verdict_reason,
-                }
+                final_verdict = _make_empty_final_verdict(
+                    "Window excluded because the state machine exhausted the allowed turns without receiving a valid final verdict.",
+                    ["incomplete_verdict"],
+                    extra_fields={"incomplete_verdict": incomplete_verdict_reason},
+                )
 
             cycles.append(
                 {
@@ -1676,13 +2191,11 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     "cycle_idx": int(cycle_idx),
                     "span": {"start": 0, "end": DEFAULT_WINDOW_POINTS},
                     "agent_result": {
-                        "final_verdict": {
-                            "analysis_rationale": f"{detail_prefix}: {runtime_error}",
-                            "inferred_anomaly_types": [],
-                            "used_tools_summary": ["runtime_error_client"],
-                            "anomalous_spans": [],
-                            "runtime_error": str(runtime_error),
-                        },
+                        "final_verdict": _make_empty_final_verdict(
+                            f"{detail_prefix}: {runtime_error}",
+                            ["runtime_error_client"],
+                            extra_fields={"runtime_error": str(runtime_error)},
+                        ),
                         "verdict_submitted": False,
                         "verdict_source": None,
                         "incomplete_verdict_reason": None,
@@ -1829,10 +2342,19 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                 "tools_called": [],
                 "final_data_state": severe_gap_final_data_state,
                 "llm_prediction": {
+                    "evidence_spans": [],
+                    "suppressed_evidence_spans": [],
                     "anomalous_spans": [],
+                    "span_decisions": [],
+                    "evidence_positive_indices": [],
                     "predicted_positive_indices": [],
+                    "pred_label_1d_evidence": [0] * DEFAULT_WINDOW_POINTS,
+                    "pred_label_1d_final": [0] * DEFAULT_WINDOW_POINTS,
                     "pred_label_1d": [0] * DEFAULT_WINDOW_POINTS,
                     "span_warnings": [],
+                    "alignment_validation_passed": False,
+                    "alignment_validation_errors": ["window excluded before LLM execution"],
+                    "alignment_validation_warnings": [],
                     "analysis_rationale": (
                         "System exclusion: severe missing gap detected. This window is excluded from formal point-level "
                         "evaluation and no anomaly spans are reported."
@@ -1947,10 +2469,19 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     "tools_called": ["client_pre_resample_projection"],
                     "final_data_state": unresolved_state,
                     "llm_prediction": {
+                        "evidence_spans": [],
+                        "suppressed_evidence_spans": [],
                         "anomalous_spans": [],
+                        "span_decisions": [],
+                        "evidence_positive_indices": [],
                         "predicted_positive_indices": [],
+                        "pred_label_1d_evidence": [0] * DEFAULT_WINDOW_POINTS,
+                        "pred_label_1d_final": [0] * DEFAULT_WINDOW_POINTS,
                         "pred_label_1d": [0] * DEFAULT_WINDOW_POINTS,
                         "span_warnings": [],
+                        "alignment_validation_passed": False,
+                        "alignment_validation_errors": ["window excluded because detector-ready input still has unresolved missing values"],
+                        "alignment_validation_warnings": [],
                         "analysis_rationale": (
                             "System exclusion: deterministic client-side missing-value correction did not produce "
                             "a fully detector-ready window, so this window is excluded from formal point-level "
@@ -2067,6 +2598,37 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                 int(current_final_data_state.get("protocol_violation_count", 0)) > 0
                 or current_final_data_state.get("protocol_violation_reason")
             )
+            current_alignment_validation = (
+                _validate_llm_span_alignment(
+                    verdict=current_verdict,
+                    trace=current_trace,
+                    observed_mask_window=observed_mask_window,
+                    window_points=DEFAULT_WINDOW_POINTS,
+                )
+                if current_verdict_submitted and (not current_runtime_error) and (not current_protocol_violation)
+                else {
+                    "passed": False,
+                    "errors": [],
+                    "warnings": [],
+                    "normalized_evidence_spans": [],
+                    "normalized_suppressed_evidence_spans": [],
+                    "normalized_final_spans": [],
+                    "normalized_span_decisions": [],
+                    "tool_evidence_catalog": {
+                        "event_records": [],
+                        "exact_event_spans": [],
+                        "top_points": [],
+                        "tool_names": [],
+                    },
+                }
+            )
+            current_alignment_invalid = bool(
+                current_verdict_submitted
+                and (not current_runtime_error)
+                and (not current_protocol_violation)
+                and (not current_tool_failure)
+                and (not current_alignment_validation.get("passed", False))
+            )
             current_attempt_status = (
                 "runtime_error"
                 if current_runtime_error
@@ -2076,7 +2638,11 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     else (
                         "incomplete_verdict"
                         if not current_verdict_submitted
-                        else ("tool_failure" if current_tool_failure else "completed")
+                        else (
+                            "tool_failure"
+                            if current_tool_failure
+                            else ("alignment_invalid" if current_alignment_invalid else "completed")
+                        )
                     )
                 )
             )
@@ -2092,6 +2658,9 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     "protocol_violation": bool(current_protocol_violation),
                     "protocol_violation_reason": current_final_data_state.get("protocol_violation_reason"),
                     "tool_failure": bool(current_tool_failure),
+                    "alignment_validation_passed": bool(current_alignment_validation.get("passed", False)),
+                    "alignment_validation_errors": copy.deepcopy(current_alignment_validation.get("errors", [])),
+                    "alignment_validation_warnings": copy.deepcopy(current_alignment_validation.get("warnings", [])),
                     "latency_ms": float(current_agent_result.get("latency_ms", 0.0)),
                     "token_usage": copy.deepcopy(current_token_usage),
                 }
@@ -2113,14 +2682,6 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         window_total_token_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         for item in window_attempt_summaries:
             _accumulate_token_usage(window_total_token_usage, item.get("token_usage", {}) or {})
-        raw_spans = verdict.get("anomalous_spans", [])
-        valid_spans, span_warnings = _normalize_predicted_spans(raw_spans, window_points=DEFAULT_WINDOW_POINTS)
-        pred_label_dense_raw = _spans_to_binary(valid_spans, DEFAULT_WINDOW_POINTS)
-        pred_label_window = _apply_observed_run_rule(
-            pred_label_dense_raw,
-            observed_mask_window,
-            min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
-        )
 
         trace = agent_result.get("run_log_trace", []) or []
         tools_called = [t.get("tool_name") for t in trace if isinstance(t, dict) and t.get("stage") == "agent_call"]
@@ -2132,6 +2693,58 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         protocol_violation = bool(
             int(final_data_state.get("protocol_violation_count", 0)) > 0
             or final_data_state.get("protocol_violation_reason")
+        )
+        alignment_validation = (
+            _validate_llm_span_alignment(
+                verdict=verdict,
+                trace=trace,
+                observed_mask_window=observed_mask_window,
+                window_points=DEFAULT_WINDOW_POINTS,
+            )
+            if verdict_submitted and (not runtime_error) and (not protocol_violation)
+            else {
+                "passed": False,
+                "errors": [],
+                "warnings": [],
+                "normalized_evidence_spans": [],
+                "normalized_suppressed_evidence_spans": [],
+                "normalized_final_spans": [],
+                "normalized_span_decisions": [],
+                "tool_evidence_catalog": {
+                    "event_records": [],
+                    "exact_event_spans": [],
+                    "top_points": [],
+                    "tool_names": [],
+                },
+            }
+        )
+        final_data_state = {
+            **copy.deepcopy(final_data_state),
+            "alignment_validation_passed": bool(alignment_validation.get("passed", False)),
+            "alignment_validation_errors": copy.deepcopy(alignment_validation.get("errors", [])),
+            "alignment_validation_warnings": copy.deepcopy(alignment_validation.get("warnings", [])),
+        }
+        evidence_spans = copy.deepcopy(alignment_validation.get("normalized_evidence_spans", []))
+        suppressed_evidence_spans = copy.deepcopy(
+            alignment_validation.get("normalized_suppressed_evidence_spans", [])
+        )
+        valid_spans = copy.deepcopy(alignment_validation.get("normalized_final_spans", []))
+        normalized_span_decisions = copy.deepcopy(
+            alignment_validation.get("normalized_span_decisions", [])
+        )
+        span_warnings = copy.deepcopy(alignment_validation.get("warnings", []))
+        alignment_validation_errors = copy.deepcopy(alignment_validation.get("errors", []))
+        evidence_label_dense_raw = _spans_to_binary(evidence_spans, DEFAULT_WINDOW_POINTS)
+        evidence_label_window = _apply_observed_run_rule(
+            evidence_label_dense_raw,
+            observed_mask_window,
+            min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
+        )
+        pred_label_dense_raw = _spans_to_binary(valid_spans, DEFAULT_WINDOW_POINTS)
+        pred_label_window = _apply_observed_run_rule(
+            pred_label_dense_raw,
+            observed_mask_window,
+            min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
         )
         postprocess_missing_points = int(
             final_data_state.get("postprocess_missing_points", int(np.sum(~np.isfinite(data_matrix_1d[:, 0]))))
@@ -2146,6 +2759,8 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             eval_status = "preprocess_unresolved_missing_excluded"
         elif tool_failure:
             eval_status = "tool_failure_excluded"
+        elif not bool(alignment_validation.get("passed", False)):
+            eval_status = "alignment_invalid_excluded"
         else:
             eval_status = "evaluated"
 
@@ -2177,10 +2792,19 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             "tools_called": tools_called,
             "final_data_state": final_data_state,
             "llm_prediction": {
+                "evidence_spans": evidence_spans,
+                "suppressed_evidence_spans": suppressed_evidence_spans,
                 "anomalous_spans": valid_spans,
+                "span_decisions": normalized_span_decisions,
+                "evidence_positive_indices": np.where(evidence_label_window == 1)[0].astype(int).tolist(),
                 "predicted_positive_indices": np.where(pred_label_window == 1)[0].astype(int).tolist(),
+                "pred_label_1d_evidence": evidence_label_window.astype(int).tolist(),
+                "pred_label_1d_final": pred_label_window.astype(int).tolist(),
                 "pred_label_1d": pred_label_window.astype(int).tolist(),
                 "span_warnings": span_warnings,
+                "alignment_validation_passed": bool(alignment_validation.get("passed", False)),
+                "alignment_validation_errors": alignment_validation_errors,
+                "alignment_validation_warnings": span_warnings,
                 "analysis_rationale": verdict.get("analysis_rationale", "N/A"),
                 "inferred_anomaly_types": verdict.get("inferred_anomaly_types", []),
                 "used_tools_summary": verdict.get("used_tools_summary", []),
@@ -2256,6 +2880,7 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         "preprocess_unresolved_missing_excluded",
         "incomplete_verdict_excluded",
         "protocol_violation_excluded",
+        "alignment_invalid_excluded",
     ]
     batch_summary["run_valid_for_formal_eval"] = bool(
         all(int(batch_summary["window_status_counts"].get(status, 0)) == 0 for status in blocking_exclusion_statuses)
