@@ -417,6 +417,11 @@ def _candidate_review_against_reference(
         regime_side = regime_side.strip() or None
     else:
         regime_side = None
+    event_body_like = bool(
+        candidate_type == "regime_fragment_candidate"
+        and regime_side in {"event_segment", "post_change"}
+        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
+    )
     high_volatility_guard_applied = False
     if not usable_for_override:
         review_vote = "uncertain"
@@ -446,7 +451,29 @@ def _candidate_review_against_reference(
             )
 
     if candidate_type == "regime_fragment_candidate" and review_vote == "support":
-        if not (peak_deviation >= 2.75 and window_level_shift >= 2.0):
+        if regime_side == "event_segment":
+            if not (
+                peak_deviation >= 1.35
+                and observed_support_count >= 8
+                and (window_level_shift >= 0.9 or local_prominence >= 4.0)
+            ):
+                review_vote = "uncertain"
+                reason = (
+                    "Latent event-body fragment is detector-backed but still too weak relative to the reference window "
+                    "for confident restoration."
+                )
+        elif regime_side == "post_change":
+            if not (
+                peak_deviation >= 1.6
+                and observed_support_count >= 6
+                and (window_level_shift >= 1.1 or local_prominence >= 4.5)
+            ):
+                review_vote = "uncertain"
+                reason = (
+                    "Latent post-change regime fragment is present, but its event-body evidence is still too weak for "
+                    "confident restoration."
+                )
+        elif not (peak_deviation >= 2.75 and window_level_shift >= 2.0):
             review_vote = "uncertain"
             reason = "Latent regime fragment does not deviate enough from the reference window for restoration."
     if (
@@ -454,9 +481,10 @@ def _candidate_review_against_reference(
         and regime_side == "event_segment"
         and review_vote == "uncertain"
         and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
-        and window_level_shift >= 1.75
-        and local_prominence >= 5.0
-        and peak_deviation >= 1.4
+        and observed_support_count >= 8
+        and local_prominence >= 3.5
+        and peak_deviation >= 1.15
+        and (window_level_shift >= 0.85 or peak_deviation >= 2.25)
     ):
         review_vote = "support"
         reason = (
@@ -468,14 +496,28 @@ def _candidate_review_against_reference(
         and regime_side == "post_change"
         and review_vote == "uncertain"
         and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
-        and window_level_shift >= 2.0
-        and local_prominence >= 6.0
-        and peak_deviation >= 1.75
+        and observed_support_count >= 6
+        and local_prominence >= 4.0
+        and peak_deviation >= 1.3
+        and (window_level_shift >= 1.0 or peak_deviation >= 2.1)
     ):
         review_vote = "support"
         reason = (
             "Post-change regime fragment remains event-like relative to the reference window and is strong enough "
             "to support a detector-backed anomaly alarm."
+        )
+    if (
+        event_body_like
+        and review_vote == "uncertain"
+        and observed_support_count >= 10
+        and local_prominence >= 4.5
+        and peak_deviation >= 1.2
+        and window_level_shift >= 0.6
+    ):
+        review_vote = "support"
+        reason = (
+            "Detector-backed event-body fragment is sustained enough inside the current window to justify an anomaly "
+            "event alarm even though the whole-window reference shift is diffuse."
         )
 
     is_short_direct_burst = bool(
@@ -663,8 +705,8 @@ def _recommend_from_reviews(
         if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
             return 3
         return {
-            "post_change": 0,
-            "event_segment": 1,
+            "event_segment": 0,
+            "post_change": 1,
             "pre_change": 2,
         }.get(str(item.get("regime_side", "") or ""), 3)
 
@@ -772,7 +814,7 @@ def _recommend_from_reviews(
                     reason=str(item.get("reason", "") or "Secondary review rejected this current final span."),
                 )
             )
-        else:
+        elif vote in {"support", "adjust_boundary"}:
             span_actions.append(
                 _make_span_action(
                     item=item,
@@ -880,7 +922,10 @@ def _recommend_from_reviews(
                         span_actions,
                     )
 
-        if any(str(item.get("review_vote", "") or "") == "reject" for item in final_reviews):
+        if any(str(item.get("review_vote", "") or "") == "reject" for item in final_reviews) and any(
+            str(item.get("review_vote", "") or "") in {"support", "adjust_boundary"}
+            for item in final_reviews
+        ):
             return (
                 "keep_final_result",
                 "Secondary review kept at least one current final span but rejected others, so only the supported current spans should remain.",
@@ -931,6 +976,17 @@ def _recommend_from_reviews(
         chosen = _choose_best_supported_candidate(supported_non_final)
         if chosen is not None:
             chosen_span = [int(chosen["candidate_span"][0]), int(chosen["candidate_span"][1])]
+            for item in final_reviews:
+                span_actions.append(
+                    _make_span_action(
+                        item=item,
+                        action="reject",
+                        reason=(
+                            "Secondary review replaced the current uncertain/rejected final span set with a "
+                            "stronger supported existing candidate."
+                        ),
+                    )
+                )
             span_actions.append(
                 _make_span_action(
                     item=chosen,

@@ -527,6 +527,36 @@ def _sanitize_assistant_message_for_history(message_payload: Dict[str, Any]) -> 
     return sanitized
 
 
+def _find_unresolved_tool_call_sequence(messages: List[Dict[str, Any]]) -> Optional[str]:
+    i = 0
+    total = len(messages)
+    while i < total:
+        message = messages[i]
+        if not isinstance(message, dict):
+            i += 1
+            continue
+        if str(message.get("role", "") or "") != "assistant":
+            i += 1
+            continue
+        tool_calls = message.get("tool_calls")
+        if not isinstance(tool_calls, list) or not tool_calls:
+            i += 1
+            continue
+        expected = len(tool_calls)
+        seen = 0
+        j = i + 1
+        while j < total and isinstance(messages[j], dict) and str(messages[j].get("role", "") or "") == "tool":
+            seen += 1
+            j += 1
+        if seen < expected:
+            return (
+                f"assistant message at history index {i} contains {expected} tool_call(s), "
+                f"but only {seen} subsequent tool message(s) were found before the next non-tool message."
+            )
+        i = j
+    return None
+
+
 def _run_client_side_pre_resample_projection(
     *,
     source_timestamps_ms: List[int],
@@ -1485,12 +1515,12 @@ def _build_window_body_candidate_from_top_point(
 
     diff_scale = _estimate_observed_diff_scale_soft(values, observed)
     value_scale = _estimate_observed_level_scale_soft(values, observed)
-    body_shift_threshold = max(2.0 * diff_scale, 0.2 * value_scale, 1e-3)
-    local_body_threshold = max(1.5 * diff_scale, 0.12 * value_scale, 1e-3)
+    body_shift_threshold = max(1.5 * diff_scale, 0.12 * value_scale, 0.01 * max(abs(float(values[anchor_idx])), value_scale, 1e-3))
+    local_body_threshold = max(1.1 * diff_scale, 0.08 * value_scale, 1e-3)
 
-    body_indices: List[int] = []
-    left_probe = max(0, anchor_idx - 36)
-    right_probe = min(int(values.shape[0]) - 1, anchor_idx + 36)
+    body_mask = np.zeros_like(observed, dtype=np.int32)
+    left_probe = max(0, anchor_idx - 48)
+    right_probe = min(int(values.shape[0]) - 1, anchor_idx + 48)
     local_baseline = _estimate_local_observed_baseline(values, observed, anchor_idx, radius=12)
     if local_baseline is None:
         local_baseline = float(values[anchor_idx])
@@ -1500,12 +1530,20 @@ def _build_window_body_candidate_from_top_point(
             continue
         deviation = abs(float(values[idx]) - float(local_baseline))
         if deviation >= local_body_threshold:
-            body_indices.append(int(idx))
+            body_mask[idx] = 1
 
-    if len(body_indices) < 8:
+    body_spans = _extract_spans(body_mask)
+    if not body_spans:
         return None
-
-    body_span = [int(body_indices[0]), int(body_indices[-1])]
+    containing_anchor = [
+        span
+        for span in body_spans
+        if int(span[0]) <= int(anchor_idx) <= int(span[1])
+    ]
+    if containing_anchor:
+        body_span = containing_anchor[0]
+    else:
+        body_span = min(body_spans, key=lambda span: min(abs(int(span[0]) - anchor_idx), abs(int(span[1]) - anchor_idx)))
     normalized_spans, _warnings = _normalize_predicted_spans_no_merge([body_span], window_points=window_points)
     if len(normalized_spans) != 1:
         return None
@@ -1515,13 +1553,13 @@ def _build_window_body_candidate_from_top_point(
         return None
 
     observed_support_count = _count_observed_points_between(observed, body_span[0], body_span[1])
-    if observed_support_count < 8 or observed_support_count > 48:
+    if observed_support_count < 6 or observed_support_count > 72:
         return None
 
     span_mask = np.zeros_like(observed, dtype=bool)
     span_mask[int(body_span[0]) : int(body_span[1]) + 1] = True
     span_values = values[span_mask & (observed == 1) & np.isfinite(values)]
-    if span_values.size < 8:
+    if span_values.size < 6:
         return None
 
     context_values: List[float] = []
@@ -1531,7 +1569,7 @@ def _build_window_body_candidate_from_top_point(
         if int(observed[idx]) != 1 or not np.isfinite(values[idx]):
             continue
         context_values.append(float(values[idx]))
-    if len(context_values) < 6:
+    if len(context_values) < 4:
         return None
 
     body_median = float(np.median(span_values))
@@ -3694,6 +3732,11 @@ class QwenMCPAgentRunner:
                 t_llm_start = time.perf_counter()
                 llm_call_fatal_error: Optional[str] = None
                 for attempt in range(max_retries):
+                    history_error = _find_unresolved_tool_call_sequence(messages)
+                    if history_error is not None:
+                        llm_call_fatal_error = f"message_sequence_preflight_failed: {history_error}"
+                        print(f"   [Agent] ❌ Preflight blocked invalid tool-call history: {history_error}")
+                        break
                     try:
                         resp = await self.llm.chat.completions.create(
                             model=MODEL,
@@ -3827,7 +3870,7 @@ class QwenMCPAgentRunner:
                         f"   [Agent] 🛑 SHOTGUN INTERCEPTED: LLM attempted to call {len(tool_calls)} tools. Forcing single execution."
                     )
                     tool_calls = [tool_calls[0]]
-                    messages.append(
+                    deferred_system_messages = [
                         {
                             "role": "system",
                             "content": (
@@ -3835,7 +3878,9 @@ class QwenMCPAgentRunner:
                                 "Only the FIRST tool you requested was executed. You must analyze its result before deciding your next single action."
                             ),
                         }
-                    )
+                    ]
+                else:
+                    deferred_system_messages = []
 
                 tool_call = tool_calls[0]
                 func_name = tool_call.function.name
@@ -4003,7 +4048,7 @@ class QwenMCPAgentRunner:
                 run_log_trace.append(turn_trace)
                 if not ok:
                     tool_failure_count += 1
-                    messages.append(
+                    deferred_system_messages.append(
                         {
                             "role": "system",
                             "content": (
@@ -4030,7 +4075,7 @@ class QwenMCPAgentRunner:
                             f"with shape={tuple(current_X_window.shape)}."
                         )
                         print(f"   [Agent] ✅ {apply_note}")
-                        messages.append({"role": "system", "content": apply_note})
+                        deferred_system_messages.append({"role": "system", "content": apply_note})
                     else:
                         warn_msg = (
                             "Preprocessing note: smoothing result was NOT applied to downstream detection context "
@@ -4039,7 +4084,7 @@ class QwenMCPAgentRunner:
                             f"expected_shape={tuple(current_X_window.shape)}"
                         )
                         print(f"   [Agent] ⚠️ {warn_msg}")
-                        messages.append({"role": "system", "content": warn_msg})
+                        deferred_system_messages.append({"role": "system", "content": warn_msg})
 
                 if ok and func_name == "pre_resample":
                     new_X, _residual_unused, new_ts, preprocess_error = _try_extract_preprocessed_window(parsed_result)
@@ -4053,7 +4098,7 @@ class QwenMCPAgentRunner:
                             "   [Agent] ✅ Applied resampling result to downstream detection context without index drift: "
                             f"shape={tuple(current_X_window.shape)}"
                         )
-                        messages.append(
+                        deferred_system_messages.append(
                             {
                                 "role": "system",
                                 "content": (
@@ -4071,7 +4116,7 @@ class QwenMCPAgentRunner:
                             f"expected_shape={tuple(current_X_window.shape)}"
                         )
                         print(f"   [Agent] ⚠️ {warn_msg}")
-                        messages.append({"role": "system", "content": warn_msg})
+                        deferred_system_messages.append({"role": "system", "content": warn_msg})
 
                 result_str = json.dumps(compressed_result, ensure_ascii=False)
                 if len(result_str) > 800:
@@ -4086,6 +4131,8 @@ class QwenMCPAgentRunner:
                         "content": result_str,
                     }
                 )
+                for deferred_message in deferred_system_messages:
+                    messages.append(deferred_message)
 
             if (
                 not verdict_submitted

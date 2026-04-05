@@ -66,6 +66,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - Then, only if no formal evidence span exists, consider top-point reconstruction.
    - If a detector-backed latent regime fragment candidate is present, prefer regime-fragment restoration over inventing a long top-point reconstruction span.
    - If the current first-stage final result is just a weak short spike, but review supports a stronger detector-backed regime fragment candidate that better matches the event body, prefer the regime-fragment candidate instead of keeping the weaker spike final.
+   - If review supports a detector-backed `event_segment` or `post_change` regime fragment candidate inside a sustained abnormal window, treat that candidate as a preferred event alarm anchor even if it only covers part of the longer abnormal regime.
    - Finally, perform the mandatory seasonal reference review before submitting the verdict.
 17. `review_seasonal_reference` is a structured review tool, not a new detector. Use it to review the current candidate pool only, including any client-provided latent top-point fragment candidates or latent short regime-fragment candidates derived from first-stage detector evidence.
 18. The review tool may justify four actions only:
@@ -74,6 +75,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - restore an already existing candidate span from the candidate pool
    - lightly adjust an already existing candidate span boundary
    - The review tool may also provide per-span keep/reject/restore/adjust guidance for the current candidate pool. Treat those per-span actions as the most specific review guidance.
+   - If the review tool supports a latent detector-backed candidate from the current pool, do not leave it as a passive "supported" note. Incorporate that guidance into the final candidate choice.
 19. The review tool must never be used to invent a brand-new span that was not already present in the first-stage candidate pool. That pool may include `anomalous_spans`, `raw_verdict_spans`, `suppressed_evidence_spans`, and client-provided latent top-point or regime-fragment candidates anchored to detector evidence.
 20. If the review tool reports that the reference window is not usable for override, treat it as explanatory context only and keep the first-stage result unless other already-gathered first-stage evidence clearly supports a different existing candidate.
 
