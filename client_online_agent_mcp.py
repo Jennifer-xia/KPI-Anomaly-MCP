@@ -953,6 +953,96 @@ def _lookup_event_record_by_span(
     return None
 
 
+def _span_overlap_size(left_span: List[int], right_span: List[int]) -> int:
+    left = max(int(left_span[0]), int(right_span[0]))
+    right = min(int(left_span[1]), int(right_span[1]))
+    if left > right:
+        return 0
+    return int(right - left + 1)
+
+
+def _lookup_event_record_by_semantic_anchor(
+    evidence_catalog: Dict[str, Any],
+    span: List[int],
+    *,
+    supporting_tools: Optional[List[str]] = None,
+    anchor_top_point: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    target_key = _span_key(span)
+    allowed_tools = {
+        str(tool_name).strip()
+        for tool_name in (supporting_tools or [])
+        if isinstance(tool_name, str) and str(tool_name).strip()
+    }
+    best_match: Optional[Dict[str, Any]] = None
+    best_overlap = 0
+
+    for record in evidence_catalog.get("event_records", []):
+        if not isinstance(record, dict):
+            continue
+        record_span = record.get("span")
+        if not isinstance(record_span, list) or len(record_span) < 2:
+            continue
+        record_tool = str(record.get("tool_name", "")).strip()
+        if allowed_tools and record_tool and record_tool not in allowed_tools:
+            continue
+        if _span_key(record_span) == target_key:
+            return record
+        overlap = _span_overlap_size(record_span, span)
+        if overlap <= 0:
+            continue
+        if anchor_top_point is not None:
+            record_top_point = record.get("top_point_index")
+            try:
+                if record_top_point is not None and int(record_top_point) == int(anchor_top_point):
+                    return record
+            except Exception:
+                pass
+        if overlap > best_overlap:
+            best_overlap = overlap
+            best_match = record
+
+    if best_match is not None:
+        return best_match
+
+    if anchor_top_point is not None:
+        top_point_record = _lookup_top_point_record(
+            evidence_catalog,
+            int(anchor_top_point),
+            next(iter(allowed_tools), None) if allowed_tools else None,
+        )
+        if isinstance(top_point_record, dict):
+            return {
+                "tool_name": top_point_record.get("tool_name"),
+                "span": [int(span[0]), int(span[1])],
+                "top_point_index": int(anchor_top_point),
+                "event_type": None,
+                "score": top_point_record.get("score"),
+            }
+
+    if allowed_tools:
+        for tool_name in allowed_tools:
+            for top_point_record in evidence_catalog.get("top_points", []):
+                if not isinstance(top_point_record, dict):
+                    continue
+                if str(top_point_record.get("tool_name", "")).strip() != tool_name:
+                    continue
+                try:
+                    top_idx = int(top_point_record.get("t_index"))
+                except Exception:
+                    continue
+                if int(span[0]) <= top_idx <= int(span[1]):
+                    return {
+                        "tool_name": tool_name,
+                        "span": [int(span[0]), int(span[1])],
+                        "top_point_index": top_idx,
+                        "event_type": None,
+                        "score": top_point_record.get("score"),
+                    }
+
+    return None
+
+
 def _lookup_top_point_record(
     evidence_catalog: Dict[str, Any],
     top_point_index: int,
@@ -1138,6 +1228,92 @@ def _build_top_point_fragment_candidate(
     )
 
 
+def _build_regime_fragment_candidate(
+    *,
+    event_record: Dict[str, Any],
+    values_window: np.ndarray,
+    observed_mask_window: np.ndarray,
+    existing_span_keys: set[Tuple[int, int]],
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Optional[Dict[str, Any]]:
+    if not isinstance(event_record, dict):
+        return None
+    tool_name = str(event_record.get("tool_name", "") or "")
+    if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet"}:
+        return None
+    event_span = event_record.get("span")
+    if not isinstance(event_span, list) or len(event_span) < 2:
+        return None
+    normalized_spans, _warnings = _normalize_predicted_spans([event_span], window_points=window_points)
+    if len(normalized_spans) != 1:
+        return None
+    span = normalized_spans[0]
+    span_key = _span_key(span)
+    if span_key in existing_span_keys:
+        return None
+
+    observed_support_count = _count_observed_points_between(observed_mask_window, span[0], span[1])
+    if observed_support_count < 4 or observed_support_count > 24:
+        return None
+
+    values = np.asarray(values_window, dtype=float).reshape(-1)
+    observed = np.asarray(observed_mask_window, dtype=np.int32).reshape(-1)
+    span_mask = np.zeros_like(observed, dtype=bool)
+    span_mask[int(span[0]) : int(span[1]) + 1] = True
+    span_values = values[span_mask & (observed == 1) & np.isfinite(values)]
+    if span_values.size < 4:
+        return None
+
+    context_values: List[float] = []
+    left_probe = max(0, int(span[0]) - 6)
+    right_probe = min(int(values.shape[0]) - 1, int(span[1]) + 6)
+    for idx in range(left_probe, right_probe + 1):
+        if span_mask[idx]:
+            continue
+        if int(observed[idx]) != 1 or not np.isfinite(values[idx]):
+            continue
+        context_values.append(float(values[idx]))
+    if len(context_values) < 3:
+        return None
+
+    diff_scale = _estimate_observed_diff_scale(values, observed)
+    span_median = float(np.median(span_values))
+    context_median = float(np.median(np.asarray(context_values, dtype=float)))
+    regime_shift = abs(span_median - context_median)
+    if regime_shift < max(3.0 * diff_scale, 250.0):
+        return None
+
+    event_score = event_record.get("score")
+    try:
+        event_score = float(event_score) if event_score is not None else None
+    except Exception:
+        event_score = None
+
+    return _make_candidate_record(
+        candidate_id=f"latent_regime_{tool_name}_{span[0]}_{span[1]}",
+        candidate_type="regime_fragment_candidate",
+        candidate_span=span,
+        candidate_source_level="latent_anchor",
+        anchor_kind="event_span",
+        anchor_source_tool=tool_name,
+        anchor_span=span,
+        anchor_top_point=int(event_record.get("top_point_index")) if event_record.get("top_point_index") is not None else None,
+        supporting_tools=[tool_name],
+        basis_type="direct_evidence",
+        support_strength={
+            "primary_score": event_score,
+            "primary_z": None,
+            "primary_threshold": None,
+            "exceed_count": None,
+            "exceed_ratio": None,
+        },
+        observed_support_count=observed_support_count,
+        eligible_review_actions=["restore", "adjust_boundary"],
+        support_reason="Detector-backed short regime fragment remains available as a latent candidate for secondary review.",
+        review_priority=2,
+    )
+
+
 def _build_secondary_review_candidate_pool(
     *,
     final_spans: List[List[int]],
@@ -1262,6 +1438,21 @@ def _build_secondary_review_candidate_pool(
         if latent_candidate.get("anchor_top_point") is not None:
             existing_anchor_points.add(int(latent_candidate["anchor_top_point"]))
 
+    for event_record in evidence_catalog.get("event_records", []):
+        latent_candidate = _build_regime_fragment_candidate(
+            event_record=event_record,
+            values_window=values_window,
+            observed_mask_window=observed_mask_window,
+            existing_span_keys=existing_span_keys,
+            window_points=window_points,
+        )
+        if latent_candidate is None:
+            continue
+        candidate_records.append(latent_candidate)
+        existing_span_keys.add(_span_key(latent_candidate["candidate_span"]))
+        if latent_candidate.get("anchor_top_point") is not None:
+            existing_anchor_points.add(int(latent_candidate["anchor_top_point"]))
+
     pool_summary = {
         "candidate_count_total": int(len(candidate_records)),
         "candidate_count_final": int(
@@ -1274,7 +1465,11 @@ def _build_secondary_review_candidate_pool(
             sum(1 for item in candidate_records if item.get("candidate_type") == "suppressed_formal_span")
         ),
         "candidate_count_latent_anchor": int(
-            sum(1 for item in candidate_records if item.get("candidate_type") == "top_point_fragment_candidate")
+            sum(
+                1
+                for item in candidate_records
+                if item.get("candidate_type") in {"top_point_fragment_candidate", "regime_fragment_candidate"}
+            )
         ),
         "has_restorable_candidate": bool(
             any("restore" in (item.get("eligible_review_actions") or []) for item in candidate_records)
@@ -1284,6 +1479,169 @@ def _build_secondary_review_candidate_pool(
         ),
     }
     return candidate_records, pool_summary
+
+
+def _candidate_record_to_span_decision(
+    candidate_record: Dict[str, Any],
+    *,
+    reported_span: List[int],
+    review_summary: str,
+) -> Dict[str, Any]:
+    candidate_type = str(candidate_record.get("candidate_type", "") or "")
+    basis_type = candidate_record.get("basis_type")
+    if not isinstance(basis_type, str) or not basis_type.strip():
+        basis_type = "top_point_reconstruction" if candidate_type == "top_point_fragment_candidate" else "direct_evidence"
+    anchor_span = candidate_record.get("anchor_span") if isinstance(candidate_record.get("anchor_span"), list) else None
+    anchor_top_point = candidate_record.get("anchor_top_point")
+    try:
+        anchor_top_point = int(anchor_top_point) if anchor_top_point is not None else None
+    except Exception:
+        anchor_top_point = None
+    supporting_tools = [
+        str(tool_name)
+        for tool_name in candidate_record.get("supporting_tools", [])
+        if isinstance(tool_name, str) and str(tool_name).strip()
+    ]
+    support_reason = str(candidate_record.get("support_reason", "") or "").strip()
+    combined_reason = review_summary.strip()
+    if support_reason:
+        combined_reason = f"{review_summary.strip()} Original anchor: {support_reason}".strip()
+    return {
+        "reported_span": [int(reported_span[0]), int(reported_span[1])],
+        "basis_type": str(basis_type),
+        "anchor_span": [int(anchor_span[0]), int(anchor_span[1])] if anchor_span else None,
+        "anchor_top_point": anchor_top_point,
+        "supporting_tools": supporting_tools,
+        "left_observed_extension": 0,
+        "right_observed_extension": 0,
+        "reason": combined_reason,
+    }
+
+
+def _apply_secondary_review_recommendation(
+    *,
+    final_spans: List[List[int]],
+    span_decisions: List[Dict[str, Any]],
+    review_tool_output: Dict[str, Any],
+    candidate_records: List[Dict[str, Any]],
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Tuple[List[List[int]], List[Dict[str, Any]], Dict[str, Any]]:
+    before_spans = copy.deepcopy(final_spans)
+    before_decisions = copy.deepcopy(span_decisions)
+    recommendation = str(review_tool_output.get("review_recommendation", "") or "").strip()
+    review_summary = str(review_tool_output.get("review_summary", "") or "").strip()
+    recommended_candidate_id = str(review_tool_output.get("recommended_candidate_id", "") or "").strip() or None
+    recommended_candidate_type = str(review_tool_output.get("recommended_candidate_type", "") or "").strip() or None
+    recommended_span_raw = review_tool_output.get("recommended_span")
+    recommended_span_list, _warnings = _normalize_predicted_spans(
+        [recommended_span_raw] if recommended_span_raw is not None else [],
+        window_points=window_points,
+    )
+    recommended_span = recommended_span_list[0] if len(recommended_span_list) == 1 else None
+
+    candidate_by_id = {
+        str(item.get("candidate_id", "")): item
+        for item in candidate_records
+        if isinstance(item, dict) and str(item.get("candidate_id", "")).strip()
+    }
+    selected_candidate: Optional[Dict[str, Any]] = None
+    if recommended_candidate_id and recommended_candidate_id in candidate_by_id:
+        selected_candidate = candidate_by_id[recommended_candidate_id]
+    elif recommended_span is not None:
+        for item in candidate_records:
+            if not isinstance(item, dict):
+                continue
+            candidate_span = item.get("candidate_span")
+            if not isinstance(candidate_span, list) or len(candidate_span) < 2:
+                continue
+            if _span_key(candidate_span) != _span_key(recommended_span):
+                continue
+            if recommended_candidate_type and str(item.get("candidate_type", "")).strip() != recommended_candidate_type:
+                continue
+            selected_candidate = item
+            break
+
+    adjusted_spans = copy.deepcopy(before_spans)
+    adjusted_decisions = copy.deepcopy(before_decisions)
+    applied = False
+
+    if recommendation == "override_to_empty":
+        adjusted_spans = []
+        adjusted_decisions = []
+        applied = True
+    elif recommendation == "restore_candidate_span" and recommended_span is not None:
+        adjusted_spans = [recommended_span]
+        if selected_candidate is not None:
+            adjusted_decisions = [
+                _candidate_record_to_span_decision(
+                    selected_candidate,
+                    reported_span=recommended_span,
+                    review_summary=review_summary,
+                )
+            ]
+        else:
+            adjusted_decisions = [
+                {
+                    "reported_span": [int(recommended_span[0]), int(recommended_span[1])],
+                    "basis_type": "direct_evidence",
+                    "anchor_span": [int(recommended_span[0]), int(recommended_span[1])],
+                    "anchor_top_point": None,
+                    "supporting_tools": [],
+                    "left_observed_extension": 0,
+                    "right_observed_extension": 0,
+                    "reason": review_summary,
+                }
+            ]
+        applied = True
+    elif recommendation == "adjust_final_span" and recommended_span is not None:
+        if adjusted_spans:
+            replace_idx = 0
+            best_overlap = -1
+            for idx, span in enumerate(adjusted_spans):
+                overlap = _span_overlap_size(span, recommended_span)
+                if overlap > best_overlap:
+                    best_overlap = overlap
+                    replace_idx = idx
+            adjusted_spans[replace_idx] = [int(recommended_span[0]), int(recommended_span[1])]
+        else:
+            adjusted_spans = [[int(recommended_span[0]), int(recommended_span[1])]]
+        if selected_candidate is not None:
+            replacement_decision = _candidate_record_to_span_decision(
+                selected_candidate,
+                reported_span=recommended_span,
+                review_summary=review_summary,
+            )
+        else:
+            replacement_decision = {
+                "reported_span": [int(recommended_span[0]), int(recommended_span[1])],
+                "basis_type": "direct_evidence",
+                "anchor_span": [int(recommended_span[0]), int(recommended_span[1])],
+                "anchor_top_point": None,
+                "supporting_tools": [],
+                "left_observed_extension": 0,
+                "right_observed_extension": 0,
+                "reason": review_summary,
+            }
+        adjusted_decisions = [replacement_decision]
+        applied = True
+
+    adjusted_spans, _span_warnings = _normalize_predicted_spans(adjusted_spans, window_points=window_points)
+    adjusted_decisions, _decision_warnings = _normalize_span_decisions(adjusted_decisions, window_points=window_points)
+    changed = adjusted_spans != before_spans
+
+    return adjusted_spans, adjusted_decisions, {
+        "recommendation": recommendation or None,
+        "summary": review_summary,
+        "recommended_candidate_id": recommended_candidate_id,
+        "recommended_candidate_type": recommended_candidate_type,
+        "recommended_span": [int(recommended_span[0]), int(recommended_span[1])] if recommended_span is not None else None,
+        "applied": bool(applied),
+        "changed": bool(changed),
+        "final_spans_before_review": copy.deepcopy(before_spans),
+        "final_spans_after_review": copy.deepcopy(adjusted_spans),
+        "span_decisions_before_review": copy.deepcopy(before_decisions),
+        "span_decisions_after_review": copy.deepcopy(adjusted_decisions),
+    }
 
 
 def _infer_anchor_top_point(
@@ -1551,7 +1909,6 @@ def _validate_llm_span_alignment(
     warnings.extend([f"span_decisions: {w}" for w in decision_warnings])
 
     allowed_basis_types = {"direct_evidence", "shoulder_expansion", "top_point_reconstruction"}
-    exact_event_span_keys = {_span_key(span) for span in catalog["exact_event_spans"]}
     top_point_indices = {
         int(item["t_index"])
         for item in catalog["top_points"]
@@ -1560,11 +1917,11 @@ def _validate_llm_span_alignment(
     tool_names = set(catalog["tool_names"])
 
     for span in evidence_spans:
-        if _span_key(span) not in exact_event_span_keys:
+        if _lookup_event_record_by_semantic_anchor(catalog, span) is None:
             errors.append(f"evidence_span {span} is not anchored to any detector event span")
 
     for span in suppressed_evidence_spans:
-        if _span_key(span) not in exact_event_span_keys:
+        if _lookup_event_record_by_semantic_anchor(catalog, span) is None:
             errors.append(f"suppressed_evidence_span {span} is not anchored to any detector event span")
 
     final_span_keys = [_span_key(span) for span in final_spans]
@@ -1605,6 +1962,15 @@ def _validate_llm_span_alignment(
                 errors.append(
                     f"direct_evidence reported_span {reported_span} must exactly match one evidence_span"
                 )
+            if _lookup_event_record_by_semantic_anchor(
+                catalog,
+                reported_span,
+                supporting_tools=supporting_tools,
+                anchor_top_point=anchor_top_point,
+            ) is None:
+                errors.append(
+                    f"direct_evidence reported_span {reported_span} is not semantically anchored to supporting detector evidence"
+                )
             if anchor_span is not None and _span_key(anchor_span) != _span_key(reported_span):
                 errors.append(
                     f"direct_evidence reported_span {reported_span} must not change span boundaries relative to anchor_span"
@@ -1617,6 +1983,16 @@ def _validate_llm_span_alignment(
             if _span_key(anchor_span) not in {_span_key(span) for span in evidence_spans}:
                 errors.append(
                     f"shoulder_expansion anchor_span {anchor_span} is not present in evidence_spans"
+                )
+                continue
+            if _lookup_event_record_by_semantic_anchor(
+                catalog,
+                anchor_span,
+                supporting_tools=supporting_tools,
+                anchor_top_point=anchor_top_point,
+            ) is None:
+                errors.append(
+                    f"shoulder_expansion anchor_span {anchor_span} is not semantically anchored to supporting detector evidence"
                 )
                 continue
             if not (reported_span[0] <= anchor_span[0] and reported_span[1] >= anchor_span[1]):
@@ -3141,9 +3517,16 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     },
                     "secondary_review_tool_output": {},
                     "secondary_review_recommendation": None,
+                    "secondary_review_recommended_candidate_id": None,
+                    "secondary_review_recommended_candidate_type": None,
+                    "secondary_review_recommended_span": None,
                     "secondary_review_summary": None,
                     "secondary_review_candidate_pool_summary": {},
                     "secondary_review_candidate_records_trace": {},
+                    "secondary_review_execution_meta": {},
+                    "secondary_review_final_spans_before_review": [],
+                    "secondary_review_final_spans_after_review": [],
+                    "secondary_review_changed_result": False,
                     "evidence_positive_indices": [],
                     "predicted_positive_indices": [],
                     "pred_label_1d_evidence": [0] * DEFAULT_WINDOW_POINTS,
@@ -3282,9 +3665,16 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                         },
                         "secondary_review_tool_output": {},
                         "secondary_review_recommendation": None,
+                        "secondary_review_recommended_candidate_id": None,
+                        "secondary_review_recommended_candidate_type": None,
+                        "secondary_review_recommended_span": None,
                         "secondary_review_summary": None,
                         "secondary_review_candidate_pool_summary": {},
                         "secondary_review_candidate_records_trace": {},
+                        "secondary_review_execution_meta": {},
+                        "secondary_review_final_spans_before_review": [],
+                        "secondary_review_final_spans_after_review": [],
+                        "secondary_review_changed_result": False,
                         "evidence_positive_indices": [],
                         "predicted_positive_indices": [],
                         "pred_label_1d_evidence": [0] * DEFAULT_WINDOW_POINTS,
@@ -3573,12 +3963,51 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             observed_mask_window,
             min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
         )
-        final_spans, normalized_span_decisions, single_point_fill_meta = _apply_single_point_label_fill(
+        first_stage_final_spans, first_stage_span_decisions, single_point_fill_meta = _apply_single_point_label_fill(
             final_spans=boundary_suppression_spans,
             span_decisions=normalized_span_decisions_presinglefill,
             values_window=data_matrix_1d,
             observed_mask_window=observed_mask_window,
             evidence_catalog=alignment_validation.get("tool_evidence_catalog", {}),
+            window_points=DEFAULT_WINDOW_POINTS,
+        )
+        review_tool_arguments = secondary_review_trace.get("tool_arguments", {}) if isinstance(secondary_review_trace, dict) else {}
+        review_tool_output = secondary_review_trace.get("tool_result", {}) if isinstance(secondary_review_trace, dict) else {}
+        review_candidate_records_exec: List[Dict[str, Any]] = []
+        review_pool_summary_exec: Dict[str, Any] = {}
+        if isinstance(review_tool_arguments, dict):
+            review_final_spans_exec, _ = _normalize_predicted_spans(
+                review_tool_arguments.get("final_spans", []),
+                window_points=DEFAULT_WINDOW_POINTS,
+            )
+            review_raw_spans_exec, _ = _normalize_predicted_spans(
+                review_tool_arguments.get("raw_verdict_spans", []),
+                window_points=DEFAULT_WINDOW_POINTS,
+            )
+            review_suppressed_spans_exec, _ = _normalize_predicted_spans(
+                review_tool_arguments.get("suppressed_evidence_spans", []),
+                window_points=DEFAULT_WINDOW_POINTS,
+            )
+            review_span_decisions_exec, _ = _normalize_span_decisions(
+                review_tool_arguments.get("span_decisions", []),
+                window_points=DEFAULT_WINDOW_POINTS,
+            )
+            review_candidate_records_exec, review_pool_summary_exec = _build_secondary_review_candidate_pool(
+                final_spans=review_final_spans_exec,
+                raw_verdict_spans=review_raw_spans_exec,
+                suppressed_evidence_spans=review_suppressed_spans_exec,
+                span_decisions=review_span_decisions_exec,
+                evidence_catalog=alignment_validation.get("tool_evidence_catalog", {}),
+                values_window=data_matrix_1d,
+                observed_mask_window=observed_mask_window,
+                window_points=DEFAULT_WINDOW_POINTS,
+            )
+
+        final_spans, normalized_span_decisions, secondary_review_execution_meta = _apply_secondary_review_recommendation(
+            final_spans=first_stage_final_spans,
+            span_decisions=first_stage_span_decisions,
+            review_tool_output=review_tool_output if isinstance(review_tool_output, dict) else {},
+            candidate_records=review_candidate_records_exec,
             window_points=DEFAULT_WINDOW_POINTS,
         )
         pred_label_dense_raw = _spans_to_binary(final_spans, DEFAULT_WINDOW_POINTS)
@@ -3639,25 +4068,40 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                 "suppressed_evidence_spans": suppressed_evidence_spans,
                 "anomalous_spans_raw_verdict": valid_spans_raw_verdict,
                 "anomalous_spans": final_spans,
+                "anomalous_spans_first_stage_final": first_stage_final_spans,
                 "span_decisions_raw_verdict": normalized_span_decisions_raw_verdict,
                 "span_decisions": normalized_span_decisions,
+                "span_decisions_first_stage_final": first_stage_span_decisions,
                 "deterministic_boundary_suppression_meta": deterministic_boundary_suppression_meta,
                 "single_point_fill_meta": single_point_fill_meta,
                 "secondary_review_applied": bool(secondary_review_trace.get("called", False)),
                 "secondary_review_trace": secondary_review_trace,
-                "secondary_review_tool_output": copy.deepcopy(secondary_review_trace.get("tool_result", {})),
+                "secondary_review_tool_output": copy.deepcopy(review_tool_output if isinstance(review_tool_output, dict) else {}),
                 "secondary_review_recommendation": (
-                    secondary_review_trace.get("tool_result", {}) or {}
+                    review_tool_output if isinstance(review_tool_output, dict) else {}
                 ).get("review_recommendation"),
+                "secondary_review_recommended_candidate_id": (
+                    review_tool_output if isinstance(review_tool_output, dict) else {}
+                ).get("recommended_candidate_id"),
+                "secondary_review_recommended_candidate_type": (
+                    review_tool_output if isinstance(review_tool_output, dict) else {}
+                ).get("recommended_candidate_type"),
+                "secondary_review_recommended_span": (
+                    review_tool_output if isinstance(review_tool_output, dict) else {}
+                ).get("recommended_span"),
                 "secondary_review_summary": (
-                    secondary_review_trace.get("tool_result", {}) or {}
+                    review_tool_output if isinstance(review_tool_output, dict) else {}
                 ).get("review_summary"),
                 "secondary_review_candidate_pool_summary": (
-                    secondary_review_trace.get("tool_arguments", {}) or {}
-                ).get("pool_summary", {}),
-                "secondary_review_candidate_records_trace": (
-                    secondary_review_trace.get("tool_arguments", {}) or {}
-                ).get("candidate_records", {}),
+                    review_tool_arguments if isinstance(review_tool_arguments, dict) else {}
+                ).get("pool_summary", review_pool_summary_exec),
+                "secondary_review_candidate_records_trace": _summarize_candidate_records_for_trace(
+                    review_candidate_records_exec
+                ),
+                "secondary_review_execution_meta": secondary_review_execution_meta,
+                "secondary_review_final_spans_before_review": secondary_review_execution_meta.get("final_spans_before_review", []),
+                "secondary_review_final_spans_after_review": secondary_review_execution_meta.get("final_spans_after_review", []),
+                "secondary_review_changed_result": bool(secondary_review_execution_meta.get("changed", False)),
                 "evidence_positive_indices": np.where(evidence_label_window == 1)[0].astype(int).tolist(),
                 "predicted_positive_indices": np.where(pred_label_window == 1)[0].astype(int).tolist(),
                 "pred_label_1d_evidence": evidence_label_window.astype(int).tolist(),

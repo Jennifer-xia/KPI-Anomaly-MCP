@@ -24,6 +24,7 @@ ReviewCandidateType = Literal[
     "raw_verdict_span",
     "suppressed_formal_span",
     "top_point_fragment_candidate",
+    "regime_fragment_candidate",
 ]
 
 ReviewCandidateSourceLevel = Literal[
@@ -118,6 +119,9 @@ class SeasonalReferenceReviewResult(TypedDict, total=False):
     candidate_pool_summary: CandidatePoolSummary
     candidate_reviews: List[CandidateReview]
     review_recommendation: ReviewRecommendation
+    recommended_candidate_id: Optional[str]
+    recommended_candidate_type: Optional[ReviewCandidateType]
+    recommended_span: Optional[List[int]]
     review_summary: str
     details: Dict[str, Any]
 

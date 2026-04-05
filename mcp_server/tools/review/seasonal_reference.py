@@ -341,6 +341,7 @@ def _candidate_review_against_reference(
 
     review_vote = "uncertain"
     reason = "Reference contrast is inconclusive."
+    candidate_type = str(candidate_record.get("candidate_type", "") or "")
     if not usable_for_override:
         review_vote = "uncertain"
         reason = "Reference window quality is insufficient for override decisions."
@@ -352,7 +353,7 @@ def _candidate_review_against_reference(
         reason = "Candidate span is broadly consistent with the reference window and likely reflects normal periodic behavior."
 
     if (
-        candidate_record.get("candidate_type") == "top_point_fragment_candidate"
+        candidate_type == "top_point_fragment_candidate"
         and candidate_pool_summary.get("candidate_count_total", 0) <= 1
         and review_vote == "uncertain"
         and peak_deviation >= 2.25
@@ -360,9 +361,22 @@ def _candidate_review_against_reference(
         review_vote = "support"
         reason = "Latent top-point fragment candidate remains unusually deviant relative to the fixed reference window."
 
+    if candidate_type == "raw_verdict_span" and review_vote == "support":
+        if not (peak_deviation >= 8.0 and window_level_shift >= 4.0):
+            review_vote = "uncertain"
+            reason = (
+                "Raw-verdict-only candidate is deviant but not strong enough for secondary restoration without "
+                "additional structural support."
+            )
+
+    if candidate_type == "regime_fragment_candidate" and review_vote == "support":
+        if not (peak_deviation >= 2.75 and window_level_shift >= 2.0):
+            review_vote = "uncertain"
+            reason = "Latent regime fragment does not deviate enough from the reference window for restoration."
+
     return {
         "candidate_id": candidate_record.get("candidate_id", ""),
-        "candidate_type": candidate_record.get("candidate_type", ""),
+        "candidate_type": candidate_type,
         "candidate_span": [left, right],
         "candidate_source": candidate_source,
         "candidate_source_level": candidate_record.get("candidate_source_level", ""),
@@ -450,7 +464,11 @@ def _build_candidate_pool(
             sum(1 for item in normalized_records if item.get("candidate_type") == "suppressed_formal_span")
         ),
         "candidate_count_latent_anchor": int(
-            sum(1 for item in normalized_records if item.get("candidate_type") == "top_point_fragment_candidate")
+            sum(
+                1
+                for item in normalized_records
+                if item.get("candidate_type") in {"top_point_fragment_candidate", "regime_fragment_candidate"}
+            )
         ),
         "has_restorable_candidate": bool(
             any("restore" in (item.get("eligible_review_actions") or []) for item in normalized_records)
@@ -467,16 +485,28 @@ def _recommend_from_reviews(
     final_spans: List[List[int]],
     candidate_reviews: List[CandidateReview],
     usable_for_override: bool,
-) -> Tuple[str, str]:
+) -> Tuple[str, str, Optional[str], Optional[str], Optional[List[int]]]:
     if not usable_for_override:
-        return "reference_unavailable", "Reference window quality is insufficient; secondary review cannot override the first-stage result."
+        return (
+            "reference_unavailable",
+            "Reference window quality is insufficient; secondary review cannot override the first-stage result.",
+            None,
+            None,
+            None,
+        )
 
     final_keys = {(int(span[0]), int(span[1])) for span in final_spans}
     final_reviews = [item for item in candidate_reviews if tuple(item["candidate_span"]) in final_keys]
     non_final_reviews = [item for item in candidate_reviews if tuple(item["candidate_span"]) not in final_keys]
 
     if final_spans and final_reviews and all(item.get("review_vote") == "reject" for item in final_reviews):
-        return "override_to_empty", "All currently reported spans are inconsistent with the normal reference window."
+        return (
+            "override_to_empty",
+            "All currently reported spans are inconsistent with the normal reference window.",
+            None,
+            None,
+            None,
+        )
 
     if final_spans:
         for item in non_final_reviews:
@@ -489,31 +519,64 @@ def _recommend_from_reviews(
                 left_gap = abs(cand_left - final_left)
                 right_gap = abs(cand_right - final_right)
                 if overlaps and left_gap <= 1 and right_gap <= 1 and (left_gap > 0 or right_gap > 0):
-                    return "adjust_final_span", (
-                        f"Reference comparison supports a light boundary adjustment from {final_span} toward {item['candidate_span']}."
+                    return (
+                        "adjust_final_span",
+                        f"Reference comparison supports a light boundary adjustment from {final_span} toward {item['candidate_span']}.",
+                        str(item.get("candidate_id", "") or ""),
+                        str(item.get("candidate_type", "") or ""),
+                        [int(item["candidate_span"][0]), int(item["candidate_span"][1])],
                     )
 
     if not final_spans:
         priority_order = {
-            "raw_verdict_span": 0,
-            "suppressed_formal_span": 1,
-            "top_point_fragment_candidate": 2,
+            "top_point_fragment_candidate": 0,
+            "regime_fragment_candidate": 1,
+            "suppressed_formal_span": 2,
+            "raw_verdict_span": 3,
         }
         supported = [item for item in non_final_reviews if item.get("review_vote") in {"support", "adjust_boundary"}]
-        supported.sort(key=lambda item: priority_order.get(str(item.get("candidate_type", "")), 99))
-        if supported:
-            chosen = supported[0]["candidate_span"]
-            return "restore_candidate_span", (
-                f"Reference comparison supports restoring existing candidate span {chosen} from the candidate pool."
+        supported.sort(
+            key=lambda item: (
+                priority_order.get(str(item.get("candidate_type", "")), 99),
+                -_safe_float(item.get("peak_deviation_vs_reference")),
             )
-        return "keep_final_result", "No current span is reported and the reference review does not support restoring any candidate."
+        )
+        if supported:
+            chosen = supported[0]
+            chosen_span = [int(chosen["candidate_span"][0]), int(chosen["candidate_span"][1])]
+            return (
+                "restore_candidate_span",
+                f"Reference comparison supports restoring existing candidate span {chosen_span} from the candidate pool.",
+                str(chosen.get("candidate_id", "") or ""),
+                str(chosen.get("candidate_type", "") or ""),
+                chosen_span,
+            )
+        return (
+            "keep_final_result",
+            "No current span is reported and the reference review does not support restoring any candidate.",
+            None,
+            None,
+            None,
+        )
 
     for item in non_final_reviews:
         if item.get("review_vote") == "adjust_boundary":
-            chosen = item["candidate_span"]
-            return "adjust_final_span", f"Reference comparison supports a light boundary adjustment toward candidate span {chosen}."
+            chosen = [int(item["candidate_span"][0]), int(item["candidate_span"][1])]
+            return (
+                "adjust_final_span",
+                f"Reference comparison supports a light boundary adjustment toward candidate span {chosen}.",
+                str(item.get("candidate_id", "") or ""),
+                str(item.get("candidate_type", "") or ""),
+                chosen,
+            )
 
-    return "keep_final_result", "Reference comparison does not provide sufficient evidence to overturn the first-stage result."
+    return (
+        "keep_final_result",
+        "Reference comparison does not provide sufficient evidence to overturn the first-stage result.",
+        None,
+        None,
+        None,
+    )
 
 
 def review_seasonal_reference(
@@ -608,7 +671,7 @@ def review_seasonal_reference(
             )
         )
 
-    recommendation, summary = _recommend_from_reviews(
+    recommendation, summary, recommended_candidate_id, recommended_candidate_type, recommended_span = _recommend_from_reviews(
         final_spans=normalized_final_spans,
         candidate_reviews=candidate_reviews,
         usable_for_override=bool(reference_quality["usable_for_override"]),
@@ -621,6 +684,9 @@ def review_seasonal_reference(
         "candidate_pool_summary": merged_pool_summary,
         "candidate_reviews": candidate_reviews,
         "review_recommendation": recommendation,
+        "recommended_candidate_id": recommended_candidate_id,
+        "recommended_candidate_type": recommended_candidate_type,
+        "recommended_span": recommended_span,
         "review_summary": summary,
         "details": {
             "kpi_id": str(kpi_id),
