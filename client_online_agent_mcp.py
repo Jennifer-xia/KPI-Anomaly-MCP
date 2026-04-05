@@ -1828,6 +1828,131 @@ def _apply_secondary_review_recommendation(
     candidate_records: List[Dict[str, Any]],
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> Tuple[List[List[int]], List[Dict[str, Any]], Dict[str, Any]]:
+    def _remove_span_and_decision(
+        spans_in: List[List[int]],
+        decisions_in: List[Dict[str, Any]],
+        span_key: Tuple[int, int],
+    ) -> Tuple[List[List[int]], List[Dict[str, Any]], bool]:
+        new_spans = [copy.deepcopy(span) for span in spans_in if _span_key(span) != span_key]
+        removed = len(new_spans) != len(spans_in)
+        new_decisions: List[Dict[str, Any]] = []
+        for item in decisions_in:
+            if not isinstance(item, dict):
+                continue
+            reported_span = item.get("reported_span")
+            if isinstance(reported_span, list) and len(reported_span) >= 2 and _span_key(reported_span) == span_key:
+                removed = True
+                continue
+            new_decisions.append(copy.deepcopy(item))
+        return new_spans, new_decisions, removed
+
+    def _upsert_candidate_span(
+        spans_in: List[List[int]],
+        decisions_in: List[Dict[str, Any]],
+        *,
+        candidate: Optional[Dict[str, Any]],
+        target_span: List[int],
+        review_summary_text: str,
+    ) -> Tuple[List[List[int]], List[Dict[str, Any]], bool]:
+        target_key = _span_key(target_span)
+        new_spans = [copy.deepcopy(span) for span in spans_in if _span_key(span) != target_key]
+        new_spans.append([int(target_span[0]), int(target_span[1])])
+
+        replacement_decision = (
+            _candidate_record_to_span_decision(
+                candidate,
+                reported_span=target_span,
+                review_summary=review_summary_text,
+            )
+            if candidate is not None
+            else {
+                "reported_span": [int(target_span[0]), int(target_span[1])],
+                "basis_type": "direct_evidence",
+                "anchor_span": [int(target_span[0]), int(target_span[1])],
+                "anchor_top_point": None,
+                "supporting_tools": [],
+                "left_observed_extension": 0,
+                "right_observed_extension": 0,
+                "reason": review_summary_text,
+            }
+        )
+        new_decisions: List[Dict[str, Any]] = []
+        replaced = False
+        for item in decisions_in:
+            if not isinstance(item, dict):
+                continue
+            reported_span = item.get("reported_span")
+            if isinstance(reported_span, list) and len(reported_span) >= 2 and _span_key(reported_span) == target_key:
+                if not replaced:
+                    new_decisions.append(copy.deepcopy(replacement_decision))
+                    replaced = True
+                continue
+            new_decisions.append(copy.deepcopy(item))
+        if not replaced:
+            new_decisions.append(copy.deepcopy(replacement_decision))
+        changed_local = (new_spans != spans_in) or (new_decisions != decisions_in)
+        return new_spans, new_decisions, changed_local
+
+    def _replace_best_overlapping_span(
+        spans_in: List[List[int]],
+        decisions_in: List[Dict[str, Any]],
+        *,
+        candidate: Optional[Dict[str, Any]],
+        target_span: List[int],
+        review_summary_text: str,
+    ) -> Tuple[List[List[int]], List[Dict[str, Any]], bool]:
+        if not spans_in:
+            return _upsert_candidate_span(
+                spans_in,
+                decisions_in,
+                candidate=candidate,
+                target_span=target_span,
+                review_summary_text=review_summary_text,
+            )
+        replace_idx = 0
+        best_overlap = -1
+        for idx, span in enumerate(spans_in):
+            overlap = _span_overlap_size(span, target_span)
+            if overlap > best_overlap:
+                best_overlap = overlap
+                replace_idx = idx
+        old_key = _span_key(spans_in[replace_idx])
+        new_spans = [copy.deepcopy(span) for span in spans_in]
+        new_spans[replace_idx] = [int(target_span[0]), int(target_span[1])]
+        replacement_decision = (
+            _candidate_record_to_span_decision(
+                candidate,
+                reported_span=target_span,
+                review_summary=review_summary_text,
+            )
+            if candidate is not None
+            else {
+                "reported_span": [int(target_span[0]), int(target_span[1])],
+                "basis_type": "direct_evidence",
+                "anchor_span": [int(target_span[0]), int(target_span[1])],
+                "anchor_top_point": None,
+                "supporting_tools": [],
+                "left_observed_extension": 0,
+                "right_observed_extension": 0,
+                "reason": review_summary_text,
+            }
+        )
+        new_decisions: List[Dict[str, Any]] = []
+        replaced = False
+        for item in decisions_in:
+            if not isinstance(item, dict):
+                continue
+            reported_span = item.get("reported_span")
+            if isinstance(reported_span, list) and len(reported_span) >= 2 and _span_key(reported_span) == old_key and not replaced:
+                new_decisions.append(copy.deepcopy(replacement_decision))
+                replaced = True
+            else:
+                new_decisions.append(copy.deepcopy(item))
+        if not replaced:
+            new_decisions.append(copy.deepcopy(replacement_decision))
+        changed_local = (new_spans != spans_in) or (new_decisions != decisions_in)
+        return new_spans, new_decisions, changed_local
+
     before_spans = copy.deepcopy(final_spans)
     before_decisions = copy.deepcopy(span_decisions)
     recommendation = str(review_tool_output.get("review_recommendation", "") or "").strip()
@@ -1866,12 +1991,81 @@ def _apply_secondary_review_recommendation(
     adjusted_spans = copy.deepcopy(before_spans)
     adjusted_decisions = copy.deepcopy(before_decisions)
     applied = False
+    span_actions = review_tool_output.get("span_actions", [])
+    span_action_count = 0
 
-    if recommendation == "override_to_empty":
+    if isinstance(span_actions, list) and span_actions:
+        for action_record in span_actions:
+            if not isinstance(action_record, dict):
+                continue
+            action_name = str(action_record.get("action", "") or "").strip()
+            action_candidate_id = str(action_record.get("candidate_id", "") or "").strip()
+            action_candidate = candidate_by_id.get(action_candidate_id) if action_candidate_id else None
+            action_target_span_raw = action_record.get("target_span")
+            action_target_span_list, _ = _normalize_predicted_spans_no_merge(
+                [action_target_span_raw] if action_target_span_raw is not None else [],
+                window_points=window_points,
+            )
+            action_target_span = action_target_span_list[0] if len(action_target_span_list) == 1 else None
+            action_reason = str(action_record.get("reason", "") or "").strip() or review_summary
+
+            if action_name == "keep":
+                span_action_count += 1
+                continue
+
+            if action_name == "reject":
+                candidate_span = None
+                if isinstance(action_candidate, dict):
+                    candidate_span = action_candidate.get("candidate_span")
+                if not (isinstance(candidate_span, list) and len(candidate_span) >= 2):
+                    candidate_span = action_target_span
+                if isinstance(candidate_span, list) and len(candidate_span) >= 2:
+                    adjusted_spans, adjusted_decisions, removed = _remove_span_and_decision(
+                        adjusted_spans,
+                        adjusted_decisions,
+                        _span_key(candidate_span),
+                    )
+                    applied = applied or removed
+                    span_action_count += 1
+                continue
+
+            if action_name == "restore":
+                candidate_span = None
+                if isinstance(action_candidate, dict):
+                    candidate_span = action_candidate.get("candidate_span")
+                if not (isinstance(candidate_span, list) and len(candidate_span) >= 2):
+                    candidate_span = action_target_span
+                if isinstance(candidate_span, list) and len(candidate_span) >= 2:
+                    adjusted_spans, adjusted_decisions, changed_local = _upsert_candidate_span(
+                        adjusted_spans,
+                        adjusted_decisions,
+                        candidate=action_candidate,
+                        target_span=[int(candidate_span[0]), int(candidate_span[1])],
+                        review_summary_text=action_reason,
+                    )
+                    applied = applied or changed_local
+                    span_action_count += 1
+                continue
+
+            if action_name == "adjust_boundary" and action_target_span is not None:
+                adjusted_spans, adjusted_decisions, changed_local = _replace_best_overlapping_span(
+                    adjusted_spans,
+                    adjusted_decisions,
+                    candidate=action_candidate,
+                    target_span=action_target_span,
+                    review_summary_text=action_reason,
+                )
+                applied = applied or changed_local
+                span_action_count += 1
+
+    if span_action_count > 0:
+        recommendation = recommendation or "keep_final_result"
+
+    if span_action_count == 0 and recommendation == "override_to_empty":
         adjusted_spans = []
         adjusted_decisions = []
         applied = True
-    elif recommendation == "restore_candidate_span" and recommended_span is not None:
+    elif span_action_count == 0 and recommendation == "restore_candidate_span" and recommended_span is not None:
         adjusted_spans = [recommended_span]
         if selected_candidate is not None:
             adjusted_decisions = [
@@ -1895,7 +2089,7 @@ def _apply_secondary_review_recommendation(
                 }
             ]
         applied = True
-    elif recommendation == "adjust_final_span" and recommended_span is not None:
+    elif span_action_count == 0 and recommendation == "adjust_final_span" and recommended_span is not None:
         old_span_key: Optional[Tuple[int, int]] = None
         if adjusted_spans:
             replace_idx = 0
@@ -1958,6 +2152,8 @@ def _apply_secondary_review_recommendation(
         "recommended_candidate_id": recommended_candidate_id,
         "recommended_candidate_type": recommended_candidate_type,
         "recommended_span": [int(recommended_span[0]), int(recommended_span[1])] if recommended_span is not None else None,
+        "span_actions": copy.deepcopy(span_actions) if isinstance(span_actions, list) else [],
+        "span_actions_applied": int(span_action_count),
         "applied": bool(applied),
         "changed": bool(changed),
         "final_spans_before_review": copy.deepcopy(before_spans),

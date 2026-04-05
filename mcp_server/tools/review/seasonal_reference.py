@@ -449,6 +449,20 @@ def _candidate_review_against_reference(
         if not (peak_deviation >= 2.75 and window_level_shift >= 2.0):
             review_vote = "uncertain"
             reason = "Latent regime fragment does not deviate enough from the reference window for restoration."
+    if (
+        candidate_type == "regime_fragment_candidate"
+        and regime_side == "post_change"
+        and review_vote == "uncertain"
+        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
+        and window_level_shift >= 2.0
+        and local_prominence >= 6.0
+        and peak_deviation >= 1.75
+    ):
+        review_vote = "support"
+        reason = (
+            "Post-change regime fragment remains event-like relative to the reference window and is strong enough "
+            "to support a detector-backed anomaly alarm."
+        )
 
     is_short_direct_burst = bool(
         candidate_type in {"final_reported_span", "raw_verdict_span"}
@@ -599,7 +613,24 @@ def _recommend_from_reviews(
     final_spans: List[List[int]],
     candidate_reviews: List[CandidateReview],
     usable_for_override: bool,
-) -> Tuple[str, str, Optional[str], Optional[str], Optional[List[int]]]:
+) -> Tuple[str, str, Optional[str], Optional[str], Optional[List[int]], List[Dict[str, Any]]]:
+    def _make_span_action(
+        *,
+        item: CandidateReview,
+        action: str,
+        reason: str,
+        target_span: Optional[List[int]] = None,
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "candidate_id": str(item.get("candidate_id", "") or ""),
+            "candidate_type": str(item.get("candidate_type", "") or ""),
+            "action": str(action),
+            "reason": str(reason),
+        }
+        if target_span is not None:
+            payload["target_span"] = [int(target_span[0]), int(target_span[1])]
+        return payload
+
     def _vote_rank(item: CandidateReview) -> int:
         return {
             "support": 3,
@@ -701,12 +732,33 @@ def _recommend_from_reviews(
             None,
             None,
             None,
+            [],
         )
 
     final_keys = {(int(span[0]), int(span[1])) for span in final_spans}
     final_reviews = [item for item in candidate_reviews if tuple(item["candidate_span"]) in final_keys]
     non_final_reviews = [item for item in candidate_reviews if tuple(item["candidate_span"]) not in final_keys]
     best_supported_non_final = _choose_best_supported_candidate(non_final_reviews)
+    span_actions: List[Dict[str, Any]] = []
+
+    for item in final_reviews:
+        vote = str(item.get("review_vote", "") or "")
+        if vote == "reject":
+            span_actions.append(
+                _make_span_action(
+                    item=item,
+                    action="reject",
+                    reason=str(item.get("reason", "") or "Secondary review rejected this current final span."),
+                )
+            )
+        else:
+            span_actions.append(
+                _make_span_action(
+                    item=item,
+                    action="keep",
+                    reason=str(item.get("reason", "") or "Secondary review kept this current final span."),
+                )
+            )
 
     if final_spans and final_reviews and all(item.get("review_vote") == "reject" for item in final_reviews):
         if best_supported_non_final is not None:
@@ -714,12 +766,21 @@ def _recommend_from_reviews(
                 int(best_supported_non_final["candidate_span"][0]),
                 int(best_supported_non_final["candidate_span"][1]),
             ]
+            span_actions.append(
+                _make_span_action(
+                    item=best_supported_non_final,
+                    action="restore",
+                    reason="Secondary review restored a stronger existing candidate after rejecting all current final spans.",
+                    target_span=chosen_span,
+                )
+            )
             return (
                 "restore_candidate_span",
                 "Current final spans were rejected, and secondary review supports replacing them with a stronger existing candidate from the review pool.",
                 str(best_supported_non_final.get("candidate_id", "") or ""),
                 str(best_supported_non_final.get("candidate_type", "") or ""),
                 chosen_span,
+                span_actions,
             )
         return (
             "override_to_empty",
@@ -727,6 +788,7 @@ def _recommend_from_reviews(
             None,
             None,
             None,
+            span_actions,
         )
 
     if final_spans and best_supported_non_final is not None and _should_replace_current_final(
@@ -737,12 +799,36 @@ def _recommend_from_reviews(
             int(best_supported_non_final["candidate_span"][0]),
             int(best_supported_non_final["candidate_span"][1]),
         ]
+        weak_final_ids = {
+            str(item.get("candidate_id", "") or "")
+            for item in final_reviews
+            if _is_weak_final_event_candidate(item)
+        }
+        span_actions = [item for item in span_actions if str(item.get("candidate_id", "") or "") not in weak_final_ids]
+        for item in final_reviews:
+            if str(item.get("candidate_id", "") or "") in weak_final_ids:
+                span_actions.append(
+                    _make_span_action(
+                        item=item,
+                        action="reject",
+                        reason="Secondary review replaced this weaker current final span with a stronger regime-fragment candidate.",
+                    )
+                )
+        span_actions.append(
+            _make_span_action(
+                item=best_supported_non_final,
+                action="restore",
+                reason="Secondary review selected this stronger existing regime candidate as the final event alarm.",
+                target_span=chosen_span,
+            )
+        )
         return (
             "restore_candidate_span",
             "Secondary review found a stronger event-like candidate in the existing pool and replaced the weaker current final span with that candidate.",
             str(best_supported_non_final.get("candidate_id", "") or ""),
             str(best_supported_non_final.get("candidate_type", "") or ""),
             chosen_span,
+            span_actions,
         )
 
     if final_spans:
@@ -756,24 +842,52 @@ def _recommend_from_reviews(
                 left_gap = abs(cand_left - final_left)
                 right_gap = abs(cand_right - final_right)
                 if overlaps and left_gap <= 1 and right_gap <= 1 and (left_gap > 0 or right_gap > 0):
+                    span_actions.append(
+                        _make_span_action(
+                            item=item,
+                            action="adjust_boundary",
+                            reason=f"Reference comparison supports a light boundary adjustment from {final_span} toward {item['candidate_span']}.",
+                            target_span=[int(item["candidate_span"][0]), int(item["candidate_span"][1])],
+                        )
+                    )
                     return (
                         "adjust_final_span",
                         f"Reference comparison supports a light boundary adjustment from {final_span} toward {item['candidate_span']}.",
                         str(item.get("candidate_id", "") or ""),
                         str(item.get("candidate_type", "") or ""),
                         [int(item["candidate_span"][0]), int(item["candidate_span"][1])],
+                        span_actions,
                     )
+
+        if any(str(item.get("review_vote", "") or "") == "reject" for item in final_reviews):
+            return (
+                "keep_final_result",
+                "Secondary review kept at least one current final span but rejected others, so only the supported current spans should remain.",
+                None,
+                None,
+                None,
+                span_actions,
+            )
 
     if not final_spans:
         if best_supported_non_final is not None:
             chosen = best_supported_non_final
             chosen_span = [int(chosen["candidate_span"][0]), int(chosen["candidate_span"][1])]
+            span_actions.append(
+                _make_span_action(
+                    item=chosen,
+                    action="restore",
+                    reason=f"Reference comparison supports restoring existing candidate span {chosen_span} from the candidate pool.",
+                    target_span=chosen_span,
+                )
+            )
             return (
                 "restore_candidate_span",
                 f"Reference comparison supports restoring existing candidate span {chosen_span} from the candidate pool.",
                 str(chosen.get("candidate_id", "") or ""),
                 str(chosen.get("candidate_type", "") or ""),
                 chosen_span,
+                span_actions,
             )
         return (
             "keep_final_result",
@@ -781,17 +895,27 @@ def _recommend_from_reviews(
             None,
             None,
             None,
+            [],
         )
 
     for item in non_final_reviews:
         if item.get("review_vote") == "adjust_boundary":
             chosen = [int(item["candidate_span"][0]), int(item["candidate_span"][1])]
+            span_actions.append(
+                _make_span_action(
+                    item=item,
+                    action="adjust_boundary",
+                    reason=f"Reference comparison supports a light boundary adjustment toward candidate span {chosen}.",
+                    target_span=chosen,
+                )
+            )
             return (
                 "adjust_final_span",
                 f"Reference comparison supports a light boundary adjustment toward candidate span {chosen}.",
                 str(item.get("candidate_id", "") or ""),
                 str(item.get("candidate_type", "") or ""),
                 chosen,
+                span_actions,
             )
 
     return (
@@ -800,6 +924,7 @@ def _recommend_from_reviews(
         None,
         None,
         None,
+        span_actions,
     )
 
 
@@ -895,7 +1020,7 @@ def review_seasonal_reference(
             )
         )
 
-    recommendation, summary, recommended_candidate_id, recommended_candidate_type, recommended_span = _recommend_from_reviews(
+    recommendation, summary, recommended_candidate_id, recommended_candidate_type, recommended_span, span_actions = _recommend_from_reviews(
         final_spans=normalized_final_spans,
         candidate_reviews=candidate_reviews,
         usable_for_override=bool(reference_quality["usable_for_override"]),
@@ -907,6 +1032,7 @@ def review_seasonal_reference(
         "reference_window_stats": reference_stats,
         "candidate_pool_summary": merged_pool_summary,
         "candidate_reviews": candidate_reviews,
+        "span_actions": span_actions,
         "review_recommendation": recommendation,
         "recommended_candidate_id": recommended_candidate_id,
         "recommended_candidate_type": recommended_candidate_type,

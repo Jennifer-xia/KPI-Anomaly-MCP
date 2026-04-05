@@ -129,12 +129,21 @@ class CandidateReview(TypedDict, total=False):
     reason: str
 
 
+class ReviewSpanAction(TypedDict, total=False):
+    candidate_id: str
+    candidate_type: ReviewCandidateType
+    action: ReviewCandidateAction
+    target_span: Optional[List[int]]
+    reason: str
+
+
 class SeasonalReferenceReviewResult(TypedDict, total=False):
     review_type: Literal["seasonal_reference_review"]
     reference_window_quality: ReferenceWindowQuality
     reference_window_stats: ReferenceWindowStats
     candidate_pool_summary: CandidatePoolSummary
     candidate_reviews: List[CandidateReview]
+    span_actions: List[ReviewSpanAction]
     review_recommendation: ReviewRecommendation
     recommended_candidate_id: Optional[str]
     recommended_candidate_type: Optional[ReviewCandidateType]
@@ -152,6 +161,7 @@ __all__ = [
     "ReviewCandidateRecord",
     "CandidatePoolSummary",
     "CandidateReview",
+    "ReviewSpanAction",
     "ReviewCandidateType",
     "ReviewCandidateSourceLevel",
     "ReviewCandidateAction",

@@ -73,6 +73,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - override the current result to empty
    - restore an already existing candidate span from the candidate pool
    - lightly adjust an already existing candidate span boundary
+   - The review tool may also provide per-span keep/reject/restore/adjust guidance for the current candidate pool. Treat those per-span actions as the most specific review guidance.
 19. The review tool must never be used to invent a brand-new span that was not already present in the first-stage candidate pool. That pool may include `anomalous_spans`, `raw_verdict_spans`, `suppressed_evidence_spans`, and client-provided latent top-point or regime-fragment candidates anchored to detector evidence.
 20. If the review tool reports that the reference window is not usable for override, treat it as explanatory context only and keep the first-stage result unless other already-gathered first-stage evidence clearly supports a different existing candidate.
 
