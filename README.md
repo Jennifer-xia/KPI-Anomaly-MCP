@@ -1,105 +1,169 @@
-# MCP + LLM 指标异常检测框架（主线版）
+# KPI MCP-LLM Anomaly Detection
 
-## 1. 项目目标
-本项目面向多指标监控场景，构建一个“**大模型决策 + MCP工具执行**”的异常检测框架。
+## 项目定位
+本项目当前主线是一个面向 **单指标 KPI 日级序列** 的异常检测实验框架。
 
 核心思想：
-- **MCP** 负责封装一组可复用的预处理、基线拟合、异常检测、异常分类工具
-- **大模型（LLM）** 负责根据窗口内指标特征，自动决策：
-  - 是否预处理
-  - 选哪个主检测器
-  - 是否加复核检测器
-  - 是否做异常类型分类
-- **执行器（executor）** 按 LLM 输出的 `AgentPlan` 调用 MCP 工具
-- **在线 runner** 按滑动窗口循环执行，并输出运维可读的异常事件汇总
+- `MCP` 负责提供统一的结构化工具能力
+- `LLM` 负责阅读原始窗口数据、选择工具、整合证据并给出最终判断
+- `client_online_agent_mcp.py` 负责单日实验主控、状态机执行、日志与评测
 
-这样即使没有丰富运维经验，也可以通过统一框架完成多类型指标异常检测。
+当前主实验已经不再包含 SMD 多维实验分支，默认场景为：
+- 单个 KPI
+- 单天序列
+- 自然日补齐为 `1440` 点
+- 按 `120/120` 划分为 `12` 个窗口
 
----
+## 当前主流程
+单窗口处理链路如下：
 
-## 2. 主线架构（当前版本）
-主线调用链如下：
+1. 读取单日 CSV：`timestamp,value,label,KPI ID`
+2. 按自然日补齐时间轴
+3. 生成：
+   - `values_dense`
+   - `labels_dense`
+   - `observed_mask`
+   - `unknown_mask`
+4. 对普通缺失窗口做 client-side 缺失补值
+5. LLM 按状态机调用 MCP tools
+6. 第一阶段形成候选结果：
+   - `tool evidence`
+   - `raw verdict`
+   - `final evaluated result`
+7. 调用固定 review tool：`review_seasonal_reference`
+8. 产出二次辅助判断后的最终结果
+9. 用二次辅助判断后的结果做点级评测
 
-`online_runner_async`
-→ 生成窗口特征摘要（feature_summary）
-→ `llm_pipeline_agent`（LLM 输出 AgentPlan）
-→ `executor_mcp`（按计划调用 MCP 工具）
-→ `event_summary`（跨窗口事件合并与运维化输出）
+## 当前 MCP Tools
+### Preprocess
+- `pre_resample`
+- `pre_smooth`
 
-### 2.1 LLM 的职责（决策）
-LLM 不直接检测，只输出结构化计划（`AgentPlan`）：
-- `preprocess_steps`
-- `primary_detector`
-- `recheck_detectors`
-- `need_classification`
-- `*_params`
-- `rationale`
-- `confidence`
+### Feature
+- `extract_features_basic`
 
-### 2.2 MCP 的职责（执行）
-MCP 提供统一工具接口，执行实际计算：
-- 预处理：插值/重采样、平滑
-- 基线：zscore / mahal / var
-- 检测：iforest / zscore / mahal / var / mean_shift
-- 分类：点异常 / 段异常
-
----
-
-## 3. 运行窗口约定（重要）
-当前主线默认配置（可改）：
-
-- `window_points = 120`
-- `step_points = 60`
-- `sampling_interval_sec = 5`
-
-对应：
-- 单窗口时长 = `120 × 5s = 10分钟`
-- 滑窗步长 = `60 × 5s = 5分钟`
-
-> 注意：窗口时长不是写死的，应始终由 `window_points * sampling_interval_sec` 计算。
-
----
-
-## 4. 当前已实现工具（MCP）
-### 4.1 预处理
-- `pre_resample`：插值/重采样（时间对齐）
-- `pre_smooth`：平滑（降噪）
-
-### 4.2 基线拟合
-- `fit_zscore_baseline`
-- `fit_mahal_baseline`
-- `fit_var_baseline`
-
-### 4.3 异常检测
-- `detect_iforest`
+### Detection
 - `detect_zscore`
-- `detect_mahal`
-- `detect_var`
 - `detect_mean_shift`
-- `detect_conv_ae`（预留，未完成）
+- `detect_sr`
+- `detect_ar`
+- `detect_prophet`
 
-### 4.4 异常分类
-- `classify_anomaly_event`（点异常 / 段异常）
+### Classification
+- `classify_anomaly_event`
 
----
+### Review
+- `review_seasonal_reference`
 
-## 5. 项目目录（主线）
+## 二次辅助判断
+当前框架已接入固定 review tool，用于在第一阶段检测完成后，结合 **同 KPI 固定参考日** 的同一 `2` 小时窗口做周期性复核。
+
+设计原则：
+- 每个窗口都执行一次
+- 优先压误报，其次补漏报
+- 可以推翻第一阶段结果，但必须基于结构化证据
+- 不允许从零创造全新 span
+
+review 输入层使用的是第一阶段候选池，包括：
+- `final_reported_span`
+- `raw_verdict_span`
+- `suppressed_formal_span`
+- `top_point_fragment_candidate`
+
+最终评测使用的是 **二次辅助判断后的最终结果**。
+
+## 关键语义分层
+当前日志和结果请按下面三层理解：
+
+1. `tool evidence`
+- detector / classifier 直接支持的核心证据
+
+2. `raw verdict`
+- LLM 第一阶段基于工具和原始波形给出的原始判断
+
+3. `final evaluated / secondary reviewed result`
+- 经过 deterministic postprocess 与二次辅助判断之后，真正进入正式评测的结果
+
+## 当前主要文件
 ```text
 mcp-servers/
-├─ mcp_server/
-│  ├─ server.py                      # MCP 工具注册入口（FastMCP）
-│  ├─ schemas/                       # 输入输出 schema（含 AgentPlan）
-│  ├─ tools/                         # 预处理 / 基线 / 检测 / 分类工具
-│  ├─ data/rs_anomic_adapter.py      # rs-anomic 数据适配器
-│  ├─ orchestration/
-│  │  ├─ tool_catalog.py             # 给 LLM 的工具目录
-│  │  ├─ llm_pipeline_agent.py       # Prompt -> LLM -> AgentPlan
-│  │  ├─ executor_mcp.py             # 按 AgentPlan 执行 MCP 工具
-│  │  ├─ online_runner_async.py      # 主线在线滑窗执行器
-│  │  └─ event_summary.py            # 跨窗口合并 + 运维化汇总
-│  └─ skills/
-│     └─ agent_mcp_anomaly_detection.md   # 统一规划 Prompt
-├─ tests/                            # 主线 + 工具层测试
-├─ client_online_agent_mcp.py        # 主线演示客户端（真实 LLM + 真实 MCP）
-├─ client.py                         # MCP 客户端封装
-└─ README.md
+├── client_online_agent_mcp.py
+│   ├─ 单日 KPI 实验主入口
+│   ├─ LLM-MCP 状态机执行
+│   ├─ 候选池构建、review 接入、日志与评测
+│
+├── mcp_server/
+│   ├── server.py
+│   │   └─ MCP tool 注册入口
+│   │
+│   ├── config/
+│   │   ├─ runtime_defaults.py
+│   │   └─ reference_days.py
+│   │
+│   ├── prompts/
+│   │   └─ agent_mcp_anomaly_detection.md
+│   │
+│   ├── schemas/
+│   │   ├─ detection.py
+│   │   ├─ classification.py
+│   │   ├─ preprocess.py
+│   │   ├─ features.py
+│   │   └─ review.py
+│   │
+│   └── tools/
+│       ├── preprocess/
+│       ├── features/
+│       ├── detection/
+│       ├── classification/
+│       └── review/
+```
+
+## 数据约定
+当前实验数据根路径默认是：
+
+`D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s`
+
+每个 CSV 必须至少包含：
+- `timestamp`
+- `value`
+- `label`
+- `KPI ID`
+
+参考日由：
+- `mcp_server/config/reference_days.py`
+统一维护。
+
+## 输出与评测
+当前正式评测是 **点级 masked 评测**：
+- `unknown` 点不参与评测
+- `pred_label_1d_final` 与 `gt_label_1d` 对比
+- review 后结果为正式输出
+
+当前日志重点字段包括：
+- `windows_results`
+- `llm_prediction`
+- `secondary_review_*`
+- `point_confusion_summary`
+- `point_metrics`
+- `total_token_usage`
+
+## 运行方式
+示例：
+
+```powershell
+$env:KPI_ID = "a40b1df87e3f1c87"
+.\.venv\Scripts\python.exe client_online_agent_mcp.py
+```
+
+也可以直接指定单日 CSV：
+
+```powershell
+$env:KPI_CSV_PATH = "D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\a40b1df87e3f1c87\2017-05-11.csv"
+.\.venv\Scripts\python.exe client_online_agent_mcp.py
+```
+
+## 当前状态
+当前主线目标不是继续扩功能，而是：
+- 在 19 个指定异常日上验证整体泛化表现
+- 保持主流程、评测口径和日志结构稳定
+- 后续如需扩展，再在现有 KPI 主框架之上增加新模块

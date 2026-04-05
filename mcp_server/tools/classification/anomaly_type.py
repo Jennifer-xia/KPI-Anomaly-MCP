@@ -217,15 +217,6 @@ def _score_from_event(event: Dict[str, Any]) -> Tuple[Dict[str, float], Dict[str
     elif detector == "mean_shift":
         scores["drift_anomaly"] += 0.45
         scores["trend_anomaly"] += 0.30
-    elif detector == "var":
-        scores["shapelet_anomaly"] += 0.35
-        scores["trend_anomaly"] += 0.25
-    elif detector == "mahalanobis":
-        scores["shapelet_anomaly"] += 0.25
-        scores["minor_anomaly"] += 0.15
-    elif detector == "iforest":
-        scores["outlier_anomaly"] += 0.30
-        scores["shapelet_anomaly"] += 0.10
 
     if peak_z >= 6.0 or peak_mahal >= 12.0 or peak_exceed_ratio >= 0.40:
         scores["outlier_anomaly"] += 0.25
