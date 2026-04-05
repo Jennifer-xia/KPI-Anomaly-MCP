@@ -55,24 +55,26 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
 9. `direct_evidence` is reserved for detector-backed event spans only. If a detector returns half-open event spans `[start, end)`, convert them to closed intervals `[start, end - 1]` and reuse those exact event boundaries for `evidence_spans` and `direct_evidence` reported spans. Do not invent extra direct-evidence spike spans from raw morphology, top_point exceedances, or general window abnormality.
 10. `top_point_reconstruction` is reserved for short outlier-style fragments anchored to an extreme detector top_point. Do not use `top_point_reconstruction` to describe a restored regime-fragment candidate or a sustained level-shift segment.
 11. If you restore a detector-backed latent regime candidate, use `basis_type = regime_fragment_restoration`. When applicable, also provide `regime_side` as one of `pre_change`, `post_change`, or `event_segment`.
-12. In high-volatility windows, a short detector-only z-score spike span (especially length <= 3 observed points) should default to suppression or rejection unless it is both extremely deviant relative to the reference window and clearly locally prominent relative to the current window's own spike background.
-13. Never report a span that has no tool anchor.
-14. Do not invent long spans merely because the head and tail of the window differ.
-15. Prefer the following decision order:
+12. If both `pre_change` and `post_change` latent regime-fragment candidates exist around the same detector change anchor, prefer the side that looks more like the anomaly body. For mean-shift, AR, and Prophet style regime detectors, default to `post_change` unless the `pre_change` side is clearly more abnormal.
+13. In high-volatility windows, a short detector-only z-score spike or short burst span (especially length <= 6 observed points) should default to suppression or rejection unless it is both extremely deviant relative to the reference window and clearly locally prominent relative to the current window's own burst background.
+14. Never report a span that has no tool anchor.
+15. Do not invent long spans merely because the head and tail of the window differ.
+16. Prefer the following decision order:
    - First decide whether a detector/classifier evidence span should be kept as direct evidence.
    - Then decide whether a boundary span should instead be suppressed.
    - Then decide whether a kept evidence span should be shoulder-expanded.
    - Then, only if no formal evidence span exists, consider top-point reconstruction.
    - If a detector-backed latent regime fragment candidate is present, prefer regime-fragment restoration over inventing a long top-point reconstruction span.
+   - If the current first-stage final result is just a weak short spike, but review supports a stronger detector-backed regime fragment candidate that better matches the event body, prefer the regime-fragment candidate instead of keeping the weaker spike final.
    - Finally, perform the mandatory seasonal reference review before submitting the verdict.
-16. `review_seasonal_reference` is a structured review tool, not a new detector. Use it to review the current candidate pool only, including any client-provided latent top-point fragment candidates or latent short regime-fragment candidates derived from first-stage detector evidence.
-17. The review tool may justify four actions only:
+17. `review_seasonal_reference` is a structured review tool, not a new detector. Use it to review the current candidate pool only, including any client-provided latent top-point fragment candidates or latent short regime-fragment candidates derived from first-stage detector evidence.
+18. The review tool may justify four actions only:
    - keep the current result
    - override the current result to empty
    - restore an already existing candidate span from the candidate pool
    - lightly adjust an already existing candidate span boundary
-18. The review tool must never be used to invent a brand-new span that was not already present in the first-stage candidate pool. That pool may include `anomalous_spans`, `raw_verdict_spans`, `suppressed_evidence_spans`, and client-provided latent top-point or regime-fragment candidates anchored to detector evidence.
-19. If the review tool reports that the reference window is not usable for override, treat it as explanatory context only and keep the first-stage result unless other already-gathered first-stage evidence clearly supports a different existing candidate.
+19. The review tool must never be used to invent a brand-new span that was not already present in the first-stage candidate pool. That pool may include `anomalous_spans`, `raw_verdict_spans`, `suppressed_evidence_spans`, and client-provided latent top-point or regime-fragment candidates anchored to detector evidence.
+20. If the review tool reports that the reference window is not usable for override, treat it as explanatory context only and keep the first-stage result unless other already-gathered first-stage evidence clearly supports a different existing candidate.
 
 ## Output Rules
 When you call `submit_final_verdict`, return:

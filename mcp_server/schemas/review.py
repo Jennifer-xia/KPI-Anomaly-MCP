@@ -112,6 +112,11 @@ class CandidateReview(TypedDict, total=False):
     candidate_span: List[int]
     candidate_source: str
     candidate_source_level: ReviewCandidateSourceLevel
+    basis_type: Optional[str]
+    anchor_source_tool: Optional[str]
+    observed_support_count: Optional[int]
+    supporting_tool_count: Optional[int]
+    regime_side: Optional[RegimeSide]
     peak_deviation_vs_reference: Optional[float]
     window_level_shift_vs_reference: Optional[float]
     shape_similarity: Optional[float]

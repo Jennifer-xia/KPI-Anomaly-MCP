@@ -412,6 +412,11 @@ def _candidate_review_against_reference(
     review_vote = "uncertain"
     reason = "Reference contrast is inconclusive."
     candidate_type = str(candidate_record.get("candidate_type", "") or "")
+    regime_side = candidate_record.get("regime_side")
+    if isinstance(regime_side, str):
+        regime_side = regime_side.strip() or None
+    else:
+        regime_side = None
     high_volatility_guard_applied = False
     if not usable_for_override:
         review_vote = "uncertain"
@@ -445,30 +450,32 @@ def _candidate_review_against_reference(
             review_vote = "uncertain"
             reason = "Latent regime fragment does not deviate enough from the reference window for restoration."
 
-    is_short_direct_spike = bool(
+    is_short_direct_burst = bool(
         candidate_type in {"final_reported_span", "raw_verdict_span"}
         and candidate_basis_type == "direct_evidence"
         and anchor_source_tool == "detect_zscore"
-        and observed_support_count <= 3
+        and observed_support_count <= 6
     )
-    if usable_for_override and is_short_direct_spike and volatility_ratio >= 1.35:
+    if usable_for_override and is_short_direct_burst and (
+        volatility_ratio >= 1.15 or local_prominence <= 7.5
+    ):
         high_volatility_guard_applied = True
         if not (
-            peak_deviation >= 9.0
-            and local_prominence >= 7.5
-            and window_level_shift >= 3.5
+            peak_deviation >= 10.0
+            and local_prominence >= 8.5
+            and window_level_shift >= 4.0
             and supporting_tool_count >= 1
         ):
             review_vote = "reject"
             reason = (
-                "High-volatility window: this short z-score-only spike differs from the reference day but is not "
-                "locally rare enough to qualify as an anomaly event."
+                "High-volatility window: this short z-score-only burst differs from the reference day but is not "
+                "locally rare enough, relative to the current burst background, to qualify as an anomaly event."
             )
-        elif review_vote == "support" and local_prominence < 8.5:
+        elif review_vote == "support" and (local_prominence < 9.5 or window_level_shift < 4.5):
             review_vote = "uncertain"
             reason = (
-                "High-volatility window: the spike is deviant, but its local prominence is still too close to the "
-                "background spike scale for confident event reporting."
+                "High-volatility window: the burst is deviant, but its local prominence is still too close to the "
+                "background burst scale for confident event reporting."
             )
 
     return {
@@ -477,6 +484,11 @@ def _candidate_review_against_reference(
         "candidate_span": [left, right],
         "candidate_source": candidate_source,
         "candidate_source_level": candidate_record.get("candidate_source_level", ""),
+        "basis_type": candidate_basis_type or None,
+        "anchor_source_tool": anchor_source_tool or None,
+        "observed_support_count": int(observed_support_count),
+        "supporting_tool_count": int(supporting_tool_count),
+        "regime_side": regime_side,
         "peak_deviation_vs_reference": peak_deviation,
         "window_level_shift_vs_reference": window_level_shift,
         "shape_similarity": shape_similarity,
@@ -588,6 +600,100 @@ def _recommend_from_reviews(
     candidate_reviews: List[CandidateReview],
     usable_for_override: bool,
 ) -> Tuple[str, str, Optional[str], Optional[str], Optional[List[int]]]:
+    def _vote_rank(item: CandidateReview) -> int:
+        return {
+            "support": 3,
+            "adjust_boundary": 2,
+            "uncertain": 1,
+            "reject": 0,
+        }.get(str(item.get("review_vote", "") or ""), 0)
+
+    def _is_supported_restorable(item: CandidateReview) -> bool:
+        return (
+            str(item.get("candidate_type", "") or "") != "final_reported_span"
+            and str(item.get("review_vote", "") or "") in {"support", "adjust_boundary"}
+        )
+
+    def _regime_side_rank(item: CandidateReview) -> int:
+        if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
+            return 3
+        return {
+            "post_change": 0,
+            "event_segment": 1,
+            "pre_change": 2,
+        }.get(str(item.get("regime_side", "") or ""), 3)
+
+    def _restore_priority(item: CandidateReview) -> Tuple[Any, ...]:
+        type_order = {
+            "regime_fragment_candidate": 0,
+            "suppressed_formal_span": 1,
+            "top_point_fragment_candidate": 2,
+            "raw_verdict_span": 3,
+        }
+        return (
+            type_order.get(str(item.get("candidate_type", "") or ""), 99),
+            _regime_side_rank(item),
+            -_vote_rank(item),
+            -_safe_float(item.get("window_level_shift_vs_reference")),
+            -_safe_float(item.get("peak_deviation_vs_reference")),
+            -_safe_float(item.get("local_prominence")),
+            -int(item.get("observed_support_count") or 0),
+        )
+
+    def _is_weak_final_event_candidate(item: CandidateReview) -> bool:
+        candidate_type = str(item.get("candidate_type", "") or "")
+        basis_type = str(item.get("basis_type", "") or "")
+        anchor_source_tool = str(item.get("anchor_source_tool", "") or "")
+        observed_support_count = int(item.get("observed_support_count") or 0)
+        local_prominence = _safe_float(item.get("local_prominence"))
+        window_level_shift = _safe_float(item.get("window_level_shift_vs_reference"))
+        review_vote = str(item.get("review_vote", "") or "")
+        if candidate_type != "final_reported_span":
+            return False
+        if review_vote not in {"support", "adjust_boundary"}:
+            return True
+        return bool(
+            basis_type == "direct_evidence"
+            and anchor_source_tool == "detect_zscore"
+            and observed_support_count <= 6
+            and (local_prominence < 10.0 or window_level_shift < 4.5)
+        )
+
+    def _choose_best_supported_candidate(items: List[CandidateReview]) -> Optional[CandidateReview]:
+        supported = [item for item in items if _is_supported_restorable(item)]
+        if not supported:
+            return None
+        supported.sort(key=_restore_priority)
+        return supported[0]
+
+    def _should_replace_current_final(
+        *,
+        final_reviews: List[CandidateReview],
+        best_supported: CandidateReview,
+    ) -> bool:
+        if str(best_supported.get("candidate_type", "") or "") != "regime_fragment_candidate":
+            return False
+        if str(best_supported.get("review_vote", "") or "") != "support":
+            return False
+        if not final_reviews:
+            return True
+        if not all(_is_weak_final_event_candidate(item) for item in final_reviews):
+            return False
+        best_shift = _safe_float(best_supported.get("window_level_shift_vs_reference"))
+        best_peak = _safe_float(best_supported.get("peak_deviation_vs_reference"))
+        best_prominence = _safe_float(best_supported.get("local_prominence"))
+        max_final_shift = max(_safe_float(item.get("window_level_shift_vs_reference")) for item in final_reviews)
+        max_final_peak = max(_safe_float(item.get("peak_deviation_vs_reference")) for item in final_reviews)
+        max_final_prominence = max(_safe_float(item.get("local_prominence")) for item in final_reviews)
+        if str(best_supported.get("regime_side", "") or "") == "post_change":
+            if best_shift >= max_final_shift and best_prominence >= max_final_prominence:
+                return True
+        return bool(
+            best_shift >= max_final_shift + 0.25
+            or best_peak >= max_final_peak + 0.5
+            or best_prominence >= max_final_prominence + 1.0
+        )
+
     if not usable_for_override:
         return (
             "reference_unavailable",
@@ -600,14 +706,43 @@ def _recommend_from_reviews(
     final_keys = {(int(span[0]), int(span[1])) for span in final_spans}
     final_reviews = [item for item in candidate_reviews if tuple(item["candidate_span"]) in final_keys]
     non_final_reviews = [item for item in candidate_reviews if tuple(item["candidate_span"]) not in final_keys]
+    best_supported_non_final = _choose_best_supported_candidate(non_final_reviews)
 
     if final_spans and final_reviews and all(item.get("review_vote") == "reject" for item in final_reviews):
+        if best_supported_non_final is not None:
+            chosen_span = [
+                int(best_supported_non_final["candidate_span"][0]),
+                int(best_supported_non_final["candidate_span"][1]),
+            ]
+            return (
+                "restore_candidate_span",
+                "Current final spans were rejected, and secondary review supports replacing them with a stronger existing candidate from the review pool.",
+                str(best_supported_non_final.get("candidate_id", "") or ""),
+                str(best_supported_non_final.get("candidate_type", "") or ""),
+                chosen_span,
+            )
         return (
             "override_to_empty",
             "All currently reported spans are inconsistent with the normal reference window.",
             None,
             None,
             None,
+        )
+
+    if final_spans and best_supported_non_final is not None and _should_replace_current_final(
+        final_reviews=final_reviews,
+        best_supported=best_supported_non_final,
+    ):
+        chosen_span = [
+            int(best_supported_non_final["candidate_span"][0]),
+            int(best_supported_non_final["candidate_span"][1]),
+        ]
+        return (
+            "restore_candidate_span",
+            "Secondary review found a stronger event-like candidate in the existing pool and replaced the weaker current final span with that candidate.",
+            str(best_supported_non_final.get("candidate_id", "") or ""),
+            str(best_supported_non_final.get("candidate_type", "") or ""),
+            chosen_span,
         )
 
     if final_spans:
@@ -630,21 +765,8 @@ def _recommend_from_reviews(
                     )
 
     if not final_spans:
-        priority_order = {
-            "regime_fragment_candidate": 0,
-            "top_point_fragment_candidate": 1,
-            "suppressed_formal_span": 2,
-            "raw_verdict_span": 3,
-        }
-        supported = [item for item in non_final_reviews if item.get("review_vote") in {"support", "adjust_boundary"}]
-        supported.sort(
-            key=lambda item: (
-                priority_order.get(str(item.get("candidate_type", "")), 99),
-                -_safe_float(item.get("peak_deviation_vs_reference")),
-            )
-        )
-        if supported:
-            chosen = supported[0]
+        if best_supported_non_final is not None:
+            chosen = best_supported_non_final
             chosen_span = [int(chosen["candidate_span"][0]), int(chosen["candidate_span"][1])]
             return (
                 "restore_candidate_span",
