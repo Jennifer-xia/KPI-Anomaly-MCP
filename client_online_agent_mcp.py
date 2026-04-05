@@ -985,6 +985,33 @@ def _estimate_observed_diff_scale(values_dense: np.ndarray, observed_mask_dense:
     return max(scale, 1.0)
 
 
+def _estimate_observed_diff_scale_soft(values_dense: np.ndarray, observed_mask_dense: np.ndarray) -> float:
+    values = np.asarray(values_dense, dtype=float).reshape(-1)
+    observed = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1) == 1
+    obs_values = values[observed & np.isfinite(values)]
+    if obs_values.size < 3:
+        return 1e-3
+    diffs = np.abs(np.diff(obs_values))
+    finite_diffs = diffs[np.isfinite(diffs)]
+    if finite_diffs.size == 0:
+        return 1e-3
+    scale = float(np.nanmedian(finite_diffs))
+    return max(scale, 1e-3)
+
+
+def _estimate_observed_level_scale_soft(values_dense: np.ndarray, observed_mask_dense: np.ndarray) -> float:
+    values = np.asarray(values_dense, dtype=float).reshape(-1)
+    observed = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1) == 1
+    obs_values = values[observed & np.isfinite(values)]
+    if obs_values.size == 0:
+        return 1e-3
+    q10 = float(np.nanpercentile(obs_values, 10))
+    q90 = float(np.nanpercentile(obs_values, 90))
+    median = float(np.nanmedian(obs_values))
+    std = float(np.nanstd(obs_values))
+    return max(abs(q90 - q10), abs(median) * 0.1, std, 1e-3)
+
+
 def _estimate_local_observed_baseline(
     values_dense: np.ndarray,
     observed_mask_dense: np.ndarray,
@@ -1387,11 +1414,13 @@ def _build_regime_fragment_candidate(
     if len(context_values) < 3:
         return None
 
-    diff_scale = _estimate_observed_diff_scale(values, observed)
+    diff_scale = _estimate_observed_diff_scale_soft(values, observed)
+    value_scale = _estimate_observed_level_scale_soft(values, observed)
     span_median = float(np.median(span_values))
     context_median = float(np.median(np.asarray(context_values, dtype=float)))
     regime_shift = abs(span_median - context_median)
-    if regime_shift < max(3.0 * diff_scale, 250.0):
+    scale_floor = max(abs(span_median), abs(context_median), value_scale, 1e-3)
+    if regime_shift < max(3.0 * diff_scale, 0.3 * value_scale, 0.03 * scale_floor):
         return None
 
     event_score = event_record.get("score")
@@ -1422,6 +1451,118 @@ def _build_regime_fragment_candidate(
         eligible_review_actions=["restore", "adjust_boundary"],
         support_reason="Detector-backed short regime fragment remains available as a latent candidate for secondary review.",
         review_priority=2,
+        regime_side="event_segment",
+    )
+
+
+def _build_window_body_candidate_from_top_point(
+    *,
+    top_point_record: Dict[str, Any],
+    values_window: np.ndarray,
+    observed_mask_window: np.ndarray,
+    existing_span_keys: set[Tuple[int, int]],
+    existing_anchor_points: set[int],
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Optional[Dict[str, Any]]:
+    if not isinstance(top_point_record, dict):
+        return None
+    tool_name = str(top_point_record.get("tool_name", "") or "")
+    if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet"}:
+        return None
+    try:
+        anchor_idx = int(top_point_record.get("t_index"))
+    except Exception:
+        return None
+    if not (0 <= anchor_idx < int(window_points)):
+        return None
+    if anchor_idx in existing_anchor_points:
+        return None
+
+    values = np.asarray(values_window, dtype=float).reshape(-1)
+    observed = np.asarray(observed_mask_window, dtype=np.int32).reshape(-1)
+    if int(observed[anchor_idx]) != 1 or not np.isfinite(values[anchor_idx]):
+        return None
+
+    diff_scale = _estimate_observed_diff_scale_soft(values, observed)
+    value_scale = _estimate_observed_level_scale_soft(values, observed)
+    body_shift_threshold = max(2.0 * diff_scale, 0.2 * value_scale, 1e-3)
+    local_body_threshold = max(1.5 * diff_scale, 0.12 * value_scale, 1e-3)
+
+    body_indices: List[int] = []
+    left_probe = max(0, anchor_idx - 36)
+    right_probe = min(int(values.shape[0]) - 1, anchor_idx + 36)
+    local_baseline = _estimate_local_observed_baseline(values, observed, anchor_idx, radius=12)
+    if local_baseline is None:
+        local_baseline = float(values[anchor_idx])
+
+    for idx in range(left_probe, right_probe + 1):
+        if int(observed[idx]) != 1 or not np.isfinite(values[idx]):
+            continue
+        deviation = abs(float(values[idx]) - float(local_baseline))
+        if deviation >= local_body_threshold:
+            body_indices.append(int(idx))
+
+    if len(body_indices) < 8:
+        return None
+
+    body_span = [int(body_indices[0]), int(body_indices[-1])]
+    normalized_spans, _warnings = _normalize_predicted_spans_no_merge([body_span], window_points=window_points)
+    if len(normalized_spans) != 1:
+        return None
+    body_span = normalized_spans[0]
+    body_key = _span_key(body_span)
+    if body_key in existing_span_keys:
+        return None
+
+    observed_support_count = _count_observed_points_between(observed, body_span[0], body_span[1])
+    if observed_support_count < 8 or observed_support_count > 48:
+        return None
+
+    span_mask = np.zeros_like(observed, dtype=bool)
+    span_mask[int(body_span[0]) : int(body_span[1]) + 1] = True
+    span_values = values[span_mask & (observed == 1) & np.isfinite(values)]
+    if span_values.size < 8:
+        return None
+
+    context_values: List[float] = []
+    for idx in range(max(0, int(body_span[0]) - 8), min(int(values.shape[0]) - 1, int(body_span[1]) + 8) + 1):
+        if span_mask[idx]:
+            continue
+        if int(observed[idx]) != 1 or not np.isfinite(values[idx]):
+            continue
+        context_values.append(float(values[idx]))
+    if len(context_values) < 6:
+        return None
+
+    body_median = float(np.median(span_values))
+    context_median = float(np.median(np.asarray(context_values, dtype=float)))
+    if abs(body_median - context_median) < body_shift_threshold:
+        return None
+
+    return _make_candidate_record(
+        candidate_id=f"latent_body_{tool_name}_tp_{anchor_idx}",
+        candidate_type="regime_fragment_candidate",
+        candidate_span=body_span,
+        candidate_source_level="latent_anchor",
+        anchor_kind="top_point",
+        anchor_source_tool=tool_name,
+        anchor_span=None,
+        anchor_top_point=anchor_idx,
+        supporting_tools=[tool_name],
+        basis_type="regime_fragment_restoration",
+        support_strength={
+            "primary_score": top_point_record.get("score"),
+            "primary_z": top_point_record.get("z"),
+            "primary_threshold": None,
+            "exceed_count": None,
+            "exceed_ratio": None,
+        },
+        observed_support_count=observed_support_count,
+        eligible_review_actions=["restore", "adjust_boundary"],
+        support_reason=(
+            "Detector-backed sustained body candidate remains available as an event-body fragment for secondary review."
+        ),
+        review_priority=1,
         regime_side="event_segment",
     )
 
@@ -1482,9 +1623,11 @@ def _build_regime_fragment_candidates_from_top_point(
     if int(observed[anchor_idx]) != 1 or not np.isfinite(values[anchor_idx]):
         return []
 
-    diff_scale = _estimate_observed_diff_scale(values, observed)
-    shift_threshold = max(4.0 * diff_scale, 250.0)
-    sustain_threshold = max(2.5 * diff_scale, 200.0)
+    diff_scale = _estimate_observed_diff_scale_soft(values, observed)
+    value_scale = _estimate_observed_level_scale_soft(values, observed)
+    magnitude_scale = max(abs(float(values[anchor_idx])), value_scale, 1e-3)
+    shift_threshold = max(3.0 * diff_scale, 0.25 * value_scale, 0.025 * magnitude_scale)
+    sustain_threshold = max(2.0 * diff_scale, 0.15 * value_scale, 0.015 * magnitude_scale)
 
     pre_indices_desc: List[int] = []
     probe_idx = anchor_idx - 1
@@ -1582,6 +1725,58 @@ def _build_regime_fragment_candidates_from_top_point(
                 regime_side=regime_side,
             )
         )
+
+    preferred_side = "post_change" if abs(post_median - float(values[anchor_idx])) >= abs(pre_median - float(values[anchor_idx])) else "pre_change"
+    preferred_indices = post_indices if preferred_side == "post_change" else list(reversed(pre_indices_desc))
+    body_candidate_points = _collect_regime_side_candidate_points(
+        ordered_indices=preferred_indices,
+        values=values,
+        compare_median=(pre_median if preferred_side == "post_change" else post_median),
+        target_median=(post_median if preferred_side == "post_change" else pre_median),
+        sustain_threshold=max(1.5 * diff_scale, 0.1 * value_scale, 0.01 * magnitude_scale),
+        regime_shift_abs=regime_shift_abs,
+    )
+    if len(body_candidate_points) >= 8:
+        body_span = [int(body_candidate_points[0]), int(body_candidate_points[-1])]
+        normalized_body_spans, _warnings = _normalize_predicted_spans_no_merge(
+            [body_span],
+            window_points=window_points,
+        )
+        if len(normalized_body_spans) == 1:
+            body_span = normalized_body_spans[0]
+            body_key = _span_key(body_span)
+            if body_key not in existing_span_keys:
+                observed_support_count = _count_observed_points_between(observed, body_span[0], body_span[1])
+                if 8 <= observed_support_count <= 48:
+                    out.append(
+                        _make_candidate_record(
+                            candidate_id=f"latent_regime_{tool_name}_tp_{anchor_idx}_event_segment",
+                            candidate_type="regime_fragment_candidate",
+                            candidate_span=body_span,
+                            candidate_source_level="latent_anchor",
+                            anchor_kind="top_point",
+                            anchor_source_tool=tool_name,
+                            anchor_span=None,
+                            anchor_top_point=anchor_idx,
+                            supporting_tools=[tool_name],
+                            basis_type="regime_fragment_restoration",
+                            support_strength={
+                                "primary_score": top_point_record.get("score"),
+                                "primary_z": top_point_record.get("z"),
+                                "primary_threshold": None,
+                                "exceed_count": None,
+                                "exceed_ratio": None,
+                            },
+                            observed_support_count=observed_support_count,
+                            eligible_review_actions=["restore", "adjust_boundary"],
+                            support_reason=(
+                                "Detector-backed regime-change top_point produced a sustained event-body fragment candidate "
+                                "for secondary review."
+                            ),
+                            review_priority=1,
+                            regime_side="event_segment",
+                        )
+                    )
     return out
 
 
@@ -1713,6 +1908,19 @@ def _build_secondary_review_candidate_pool(
         existing_span_keys.add(_span_key(latent_candidate["candidate_span"]))
         if latent_candidate.get("anchor_top_point") is not None:
             existing_anchor_points.add(int(latent_candidate["anchor_top_point"]))
+
+    for top_point_record in evidence_catalog.get("top_points", []):
+        body_candidate = _build_window_body_candidate_from_top_point(
+            top_point_record=top_point_record,
+            values_window=values_window,
+            observed_mask_window=observed_mask_window,
+            existing_span_keys=existing_span_keys,
+            existing_anchor_points=existing_anchor_points,
+            window_points=window_points,
+        )
+        if body_candidate is not None:
+            candidate_records.append(body_candidate)
+            existing_span_keys.add(_span_key(body_candidate["candidate_span"]))
 
     for top_point_record in evidence_catalog.get("top_points", []):
         latent_candidates = _build_regime_fragment_candidates_from_top_point(
@@ -2161,6 +2369,64 @@ def _apply_secondary_review_recommendation(
         "span_decisions_before_review": copy.deepcopy(before_decisions),
         "span_decisions_after_review": copy.deepcopy(adjusted_decisions),
     }
+
+
+def _is_alignment_recovered_by_review(
+    *,
+    alignment_validation: Dict[str, Any],
+    review_adjusted_spans: List[List[int]],
+    review_adjusted_span_decisions: List[Dict[str, Any]],
+    secondary_review_execution_meta: Dict[str, Any],
+    candidate_records: List[Dict[str, Any]],
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> bool:
+    if bool(alignment_validation.get("passed", False)):
+        return False
+    if not isinstance(secondary_review_execution_meta, dict):
+        return False
+    if not bool(secondary_review_execution_meta.get("applied", False)):
+        return False
+
+    normalized_spans, _ = _normalize_predicted_spans_no_merge(review_adjusted_spans, window_points=window_points)
+    normalized_decisions, _ = _normalize_span_decisions(review_adjusted_span_decisions, window_points=window_points)
+
+    if not normalized_spans and not normalized_decisions:
+        return True
+
+    span_keys = {_span_key(span) for span in normalized_spans}
+    decision_keys = {
+        _span_key(item["reported_span"])
+        for item in normalized_decisions
+        if isinstance(item, dict) and isinstance(item.get("reported_span"), list) and len(item["reported_span"]) >= 2
+    }
+    if span_keys != decision_keys:
+        return False
+
+    candidate_keys = {
+        _span_key(item.get("candidate_span"))
+        for item in candidate_records
+        if isinstance(item, dict) and isinstance(item.get("candidate_span"), list) and len(item.get("candidate_span")) >= 2
+    }
+    if not span_keys.issubset(candidate_keys):
+        return False
+
+    for decision in normalized_decisions:
+        if not isinstance(decision, dict):
+            return False
+        reported_span = decision.get("reported_span")
+        if not isinstance(reported_span, list) or len(reported_span) < 2:
+            return False
+        matching_candidates = [
+            item
+            for item in candidate_records
+            if isinstance(item, dict)
+            and isinstance(item.get("candidate_span"), list)
+            and len(item.get("candidate_span")) >= 2
+            and _span_key(item.get("candidate_span")) == _span_key(reported_span)
+        ]
+        if not matching_candidates:
+            return False
+    return True
 
 
 def _infer_anchor_top_point(
@@ -4617,6 +4883,14 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             candidate_records=review_candidate_records_exec,
             window_points=DEFAULT_WINDOW_POINTS,
         )
+        alignment_recovered_by_review = _is_alignment_recovered_by_review(
+            alignment_validation=alignment_validation,
+            review_adjusted_spans=review_adjusted_spans,
+            review_adjusted_span_decisions=review_adjusted_span_decisions,
+            secondary_review_execution_meta=secondary_review_execution_meta,
+            candidate_records=review_candidate_records_exec,
+            window_points=DEFAULT_WINDOW_POINTS,
+        )
         final_spans, normalized_span_decisions, single_point_fill_meta = _apply_single_point_label_fill(
             final_spans=review_adjusted_spans,
             span_decisions=review_adjusted_span_decisions,
@@ -4644,10 +4918,15 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             eval_status = "preprocess_unresolved_missing_excluded"
         elif tool_failure:
             eval_status = "tool_failure_excluded"
-        elif not bool(alignment_validation.get("passed", False)):
+        elif not bool(alignment_validation.get("passed", False)) and (not alignment_recovered_by_review):
             eval_status = "alignment_invalid_excluded"
         else:
             eval_status = "evaluated"
+
+        final_data_state = {
+            **copy.deepcopy(final_data_state),
+            "alignment_invalid_recovered_by_review": bool(alignment_recovered_by_review),
+        }
 
         point_confusion = (
             _compute_masked_point_confusion_summary(
@@ -4735,6 +5014,7 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                 "alignment_validation_passed": bool(alignment_validation.get("passed", False)),
                 "alignment_validation_errors": alignment_validation_errors,
                 "alignment_validation_warnings": span_warnings,
+                "alignment_invalid_recovered_by_review": bool(alignment_recovered_by_review),
                 "analysis_rationale": verdict.get("analysis_rationale", "N/A"),
                 "inferred_anomaly_types": verdict.get("inferred_anomaly_types", []),
                 "used_tools_summary": verdict.get("used_tools_summary", []),

@@ -451,6 +451,20 @@ def _candidate_review_against_reference(
             reason = "Latent regime fragment does not deviate enough from the reference window for restoration."
     if (
         candidate_type == "regime_fragment_candidate"
+        and regime_side == "event_segment"
+        and review_vote == "uncertain"
+        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
+        and window_level_shift >= 1.75
+        and local_prominence >= 5.0
+        and peak_deviation >= 1.4
+    ):
+        review_vote = "support"
+        reason = (
+            "Sustained event-body regime fragment remains sufficiently detector-backed and event-like relative to "
+            "the reference window."
+        )
+    if (
+        candidate_type == "regime_fragment_candidate"
         and regime_side == "post_change"
         and review_vote == "uncertain"
         and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
@@ -735,9 +749,16 @@ def _recommend_from_reviews(
             [],
         )
 
-    final_keys = {(int(span[0]), int(span[1])) for span in final_spans}
-    final_reviews = [item for item in candidate_reviews if tuple(item["candidate_span"]) in final_keys]
-    non_final_reviews = [item for item in candidate_reviews if tuple(item["candidate_span"]) not in final_keys]
+    final_reviews = [
+        item
+        for item in candidate_reviews
+        if str(item.get("candidate_type", "") or "") == "final_reported_span"
+    ]
+    non_final_reviews = [
+        item
+        for item in candidate_reviews
+        if str(item.get("candidate_type", "") or "") != "final_reported_span"
+    ]
     best_supported_non_final = _choose_best_supported_candidate(non_final_reviews)
     span_actions: List[Dict[str, Any]] = []
 
@@ -897,6 +918,35 @@ def _recommend_from_reviews(
             None,
             [],
         )
+
+    supported_non_final = [
+        item
+        for item in non_final_reviews
+        if str(item.get("review_vote", "") or "") == "support"
+    ]
+    if supported_non_final and not any(
+        str(item.get("review_vote", "") or "") in {"support", "adjust_boundary"}
+        for item in final_reviews
+    ):
+        chosen = _choose_best_supported_candidate(supported_non_final)
+        if chosen is not None:
+            chosen_span = [int(chosen["candidate_span"][0]), int(chosen["candidate_span"][1])]
+            span_actions.append(
+                _make_span_action(
+                    item=chosen,
+                    action="restore",
+                    reason=f"Secondary review elevated supported latent/suppressed candidate span {chosen_span} into the final result.",
+                    target_span=chosen_span,
+                )
+            )
+            return (
+                "restore_candidate_span",
+                f"Secondary review elevated supported existing candidate span {chosen_span} into the final result.",
+                str(chosen.get("candidate_id", "") or ""),
+                str(chosen.get("candidate_type", "") or ""),
+                chosen_span,
+                span_actions,
+            )
 
     for item in non_final_reviews:
         if item.get("review_vote") == "adjust_boundary":
