@@ -138,7 +138,7 @@ FINAL_VERDICT_SCHEMA = {
                     },
                     "basis_type": {
                         "type": "string",
-                        "description": "One of: direct_evidence, shoulder_expansion, top_point_reconstruction.",
+                        "description": "One of: direct_evidence, shoulder_expansion, top_point_reconstruction, regime_fragment_restoration.",
                     },
                     "anchor_span": {
                         "type": "array",
@@ -148,6 +148,10 @@ FINAL_VERDICT_SCHEMA = {
                     "anchor_top_point": {
                         "type": "integer",
                         "description": "Dense index of the detector top point used as the anchor for top_point_reconstruction.",
+                    },
+                    "regime_side": {
+                        "type": "string",
+                        "description": "When basis_type is regime_fragment_restoration, one of: pre_change, post_change, event_segment.",
                     },
                     "supporting_tools": {
                         "type": "array",
@@ -752,12 +756,18 @@ def _normalize_span_decisions(
 
         basis_type = str(item.get("basis_type", "")).strip()
         reason = str(item.get("reason", "")).strip()
+        regime_side = item.get("regime_side")
+        if isinstance(regime_side, str):
+            regime_side = regime_side.strip() or None
+        else:
+            regime_side = None
         normalized.append(
             {
                 "reported_span": reported_span_list[0],
                 "basis_type": basis_type,
                 "anchor_span": anchor_span,
                 "anchor_top_point": anchor_top_point,
+                "regime_side": regime_side,
                 "supporting_tools": supporting_tools,
                 "left_observed_extension": left_observed_extension,
                 "right_observed_extension": right_observed_extension,
@@ -1181,6 +1191,7 @@ def _make_candidate_record(
     review_priority: int,
     origin_turn: Optional[int] = None,
     origin_trace_stage: Optional[str] = "agent_call",
+    regime_side: Optional[str] = None,
 ) -> Dict[str, Any]:
     return {
         "candidate_id": str(candidate_id),
@@ -1200,6 +1211,7 @@ def _make_candidate_record(
         "origin_trace_stage": origin_trace_stage,
         "support_reason": str(support_reason),
         "review_priority": int(review_priority),
+        "regime_side": str(regime_side).strip() if isinstance(regime_side, str) and str(regime_side).strip() else None,
     }
 
 
@@ -1213,6 +1225,9 @@ def _build_top_point_fragment_candidate(
     evidence_catalog: Dict[str, Any],
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> Optional[Dict[str, Any]]:
+    tool_name = str(top_point_record.get("tool_name", "") or "")
+    if tool_name not in {"detect_zscore"}:
+        return None
     try:
         anchor_idx = int(top_point_record.get("t_index"))
     except Exception:
@@ -1395,7 +1410,7 @@ def _build_regime_fragment_candidate(
         anchor_span=span,
         anchor_top_point=int(event_record.get("top_point_index")) if event_record.get("top_point_index") is not None else None,
         supporting_tools=[tool_name],
-        basis_type="direct_evidence",
+        basis_type="regime_fragment_restoration",
         support_strength={
             "primary_score": event_score,
             "primary_z": None,
@@ -1407,10 +1422,39 @@ def _build_regime_fragment_candidate(
         eligible_review_actions=["restore", "adjust_boundary"],
         support_reason="Detector-backed short regime fragment remains available as a latent candidate for secondary review.",
         review_priority=2,
+        regime_side="event_segment",
     )
 
 
-def _build_regime_fragment_candidate_from_top_point(
+def _collect_regime_side_candidate_points(
+    *,
+    ordered_indices: List[int],
+    values: np.ndarray,
+    compare_median: float,
+    target_median: float,
+    sustain_threshold: float,
+    regime_shift_abs: float,
+) -> List[int]:
+    candidate_points: List[int] = []
+    target_tolerance = max(regime_shift_abs * 0.75, sustain_threshold * 2.0)
+    for idx in ordered_indices:
+        deviation_from_compare = abs(float(values[idx] - compare_median))
+        deviation_from_target = abs(float(values[idx] - target_median))
+        if deviation_from_compare < sustain_threshold:
+            if len(candidate_points) >= 4:
+                break
+            return []
+        if deviation_from_target > target_tolerance:
+            if len(candidate_points) >= 4:
+                break
+            return []
+        candidate_points.append(int(idx))
+        if len(candidate_points) >= 24:
+            break
+    return candidate_points
+
+
+def _build_regime_fragment_candidates_from_top_point(
     *,
     top_point_record: Dict[str, Any],
     values_window: np.ndarray,
@@ -1418,115 +1462,127 @@ def _build_regime_fragment_candidate_from_top_point(
     existing_span_keys: set[Tuple[int, int]],
     existing_anchor_points: set[int],
     window_points: int = DEFAULT_WINDOW_POINTS,
-) -> Optional[Dict[str, Any]]:
+) -> List[Dict[str, Any]]:
     if not isinstance(top_point_record, dict):
-        return None
+        return []
     tool_name = str(top_point_record.get("tool_name", "") or "")
     if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet"}:
-        return None
+        return []
     try:
         anchor_idx = int(top_point_record.get("t_index"))
     except Exception:
-        return None
+        return []
     if not (0 <= anchor_idx < int(window_points)):
-        return None
+        return []
     if anchor_idx in existing_anchor_points:
-        return None
+        return []
 
     values = np.asarray(values_window, dtype=float).reshape(-1)
     observed = np.asarray(observed_mask_window, dtype=np.int32).reshape(-1)
     if int(observed[anchor_idx]) != 1 or not np.isfinite(values[anchor_idx]):
-        return None
+        return []
 
     diff_scale = _estimate_observed_diff_scale(values, observed)
     shift_threshold = max(4.0 * diff_scale, 250.0)
     sustain_threshold = max(2.5 * diff_scale, 200.0)
 
-    pre_indices: List[int] = []
+    pre_indices_desc: List[int] = []
     probe_idx = anchor_idx - 1
-    while probe_idx >= 0 and len(pre_indices) < 6:
+    while probe_idx >= 0 and len(pre_indices_desc) < 12:
         if int(observed[probe_idx]) == 1 and np.isfinite(values[probe_idx]):
-            pre_indices.append(int(probe_idx))
+            pre_indices_desc.append(int(probe_idx))
         probe_idx -= 1
     post_indices: List[int] = []
     probe_idx = anchor_idx
-    while probe_idx < int(values.shape[0]) and len(post_indices) < 8:
+    while probe_idx < int(values.shape[0]) and len(post_indices) < 12:
         if int(observed[probe_idx]) == 1 and np.isfinite(values[probe_idx]):
             post_indices.append(int(probe_idx))
         probe_idx += 1
 
-    if len(pre_indices) < 3 or len(post_indices) < 4:
-        return None
+    if len(pre_indices_desc) < 4 or len(post_indices) < 4:
+        return []
 
-    pre_values = np.asarray([values[idx] for idx in reversed(pre_indices)], dtype=float)
-    post_values = np.asarray([values[idx] for idx in post_indices], dtype=float)
+    pre_values = np.asarray([values[idx] for idx in reversed(pre_indices_desc[:6])], dtype=float)
+    post_values = np.asarray([values[idx] for idx in post_indices[:6]], dtype=float)
     pre_median = float(np.median(pre_values))
     post_median = float(np.median(post_values))
-    regime_shift = float(post_median - pre_median)
-    if abs(regime_shift) < shift_threshold:
-        return None
+    regime_shift_abs = abs(float(post_median - pre_median))
+    if regime_shift_abs < shift_threshold:
+        return []
 
-    shift_sign = 1.0 if regime_shift > 0 else -1.0
-    candidate_points: List[int] = []
-    for idx in post_indices:
-        deviation_from_pre = shift_sign * float(values[idx] - pre_median)
-        deviation_from_post = abs(float(values[idx] - post_median))
-        if deviation_from_pre < sustain_threshold:
-            if len(candidate_points) >= 4:
-                break
-            return None
-        if deviation_from_post > max(abs(regime_shift) * 0.75, sustain_threshold * 2.0):
-            if len(candidate_points) >= 4:
-                break
-            return None
-        candidate_points.append(int(idx))
-        if len(candidate_points) >= 24:
-            break
-
-    if len(candidate_points) < 4:
-        return None
-
-    candidate_span = [int(candidate_points[0]), int(candidate_points[-1])]
-    normalized_spans, _warnings = _normalize_predicted_spans_no_merge(
-        [candidate_span],
-        window_points=window_points,
-    )
-    if len(normalized_spans) != 1:
-        return None
-    candidate_span = normalized_spans[0]
-    span_key = _span_key(candidate_span)
-    if span_key in existing_span_keys:
-        return None
-
-    observed_support_count = _count_observed_points_between(observed, candidate_span[0], candidate_span[1])
-    if observed_support_count < 4 or observed_support_count > 24:
-        return None
-
-    return _make_candidate_record(
-        candidate_id=f"latent_regime_{tool_name}_tp_{anchor_idx}",
-        candidate_type="regime_fragment_candidate",
-        candidate_span=candidate_span,
-        candidate_source_level="latent_anchor",
-        anchor_kind="top_point",
-        anchor_source_tool=tool_name,
-        anchor_span=[int(candidate_span[0]), int(candidate_span[1])],
-        anchor_top_point=anchor_idx,
-        supporting_tools=[tool_name],
-        basis_type="direct_evidence",
-        support_strength={
-            "primary_score": top_point_record.get("score"),
-            "primary_z": top_point_record.get("z"),
-            "primary_threshold": None,
-            "exceed_count": None,
-            "exceed_ratio": None,
-        },
-        observed_support_count=observed_support_count,
-        eligible_review_actions=["restore", "adjust_boundary"],
-        support_reason=(
-            "Detector-backed regime-change top_point produced a sustained post-change fragment candidate for secondary review."
+    side_specs = [
+        (
+            "pre_change",
+            list(reversed(pre_indices_desc)),
+            post_median,
+            pre_median,
+            "Detector-backed regime-change top_point produced a sustained pre-change fragment candidate for secondary review.",
         ),
-        review_priority=2,
-    )
+        (
+            "post_change",
+            post_indices,
+            pre_median,
+            post_median,
+            "Detector-backed regime-change top_point produced a sustained post-change fragment candidate for secondary review.",
+        ),
+    ]
+
+    out: List[Dict[str, Any]] = []
+    for regime_side, ordered_indices, compare_median, target_median, support_reason in side_specs:
+        candidate_points = _collect_regime_side_candidate_points(
+            ordered_indices=ordered_indices,
+            values=values,
+            compare_median=compare_median,
+            target_median=target_median,
+            sustain_threshold=sustain_threshold,
+            regime_shift_abs=regime_shift_abs,
+        )
+        if len(candidate_points) < 4:
+            continue
+
+        candidate_span = [int(candidate_points[0]), int(candidate_points[-1])]
+        normalized_spans, _warnings = _normalize_predicted_spans_no_merge(
+            [candidate_span],
+            window_points=window_points,
+        )
+        if len(normalized_spans) != 1:
+            continue
+        candidate_span = normalized_spans[0]
+        span_key = _span_key(candidate_span)
+        if span_key in existing_span_keys:
+            continue
+
+        observed_support_count = _count_observed_points_between(observed, candidate_span[0], candidate_span[1])
+        if observed_support_count < 4 or observed_support_count > 24:
+            continue
+
+        out.append(
+            _make_candidate_record(
+                candidate_id=f"latent_regime_{tool_name}_tp_{anchor_idx}_{regime_side}",
+                candidate_type="regime_fragment_candidate",
+                candidate_span=candidate_span,
+                candidate_source_level="latent_anchor",
+                anchor_kind="top_point",
+                anchor_source_tool=tool_name,
+                anchor_span=None,
+                anchor_top_point=anchor_idx,
+                supporting_tools=[tool_name],
+                basis_type="regime_fragment_restoration",
+                support_strength={
+                    "primary_score": top_point_record.get("score"),
+                    "primary_z": top_point_record.get("z"),
+                    "primary_threshold": None,
+                    "exceed_count": None,
+                    "exceed_ratio": None,
+                },
+                observed_support_count=observed_support_count,
+                eligible_review_actions=["restore", "adjust_boundary"],
+                support_reason=support_reason,
+                review_priority=2,
+                regime_side=regime_side,
+            )
+        )
+    return out
 
 
 def _build_secondary_review_candidate_pool(
@@ -1616,7 +1672,11 @@ def _build_secondary_review_candidate_pool(
                     candidate_type=candidate_type,
                     candidate_span=span,
                     candidate_source_level=source_level,
-                    anchor_kind="top_point" if basis_type == "top_point_reconstruction" and anchor_top_point is not None else "event_span",
+                    anchor_kind=(
+                        "top_point"
+                        if basis_type in {"top_point_reconstruction", "regime_fragment_restoration"} and anchor_top_point is not None and not anchor_span
+                        else "event_span"
+                    ),
                     anchor_source_tool=anchor_source_tool,
                     anchor_span=anchor_span or (span if candidate_type == "suppressed_formal_span" else None),
                     anchor_top_point=anchor_top_point,
@@ -1627,6 +1687,7 @@ def _build_secondary_review_candidate_pool(
                     eligible_review_actions=eligible_actions,
                     support_reason=support_reason,
                     review_priority=priority,
+                    regime_side=decision.get("regime_side") if isinstance(decision, dict) else None,
                 )
             )
             type_counters[candidate_type] += 1
@@ -1654,7 +1715,7 @@ def _build_secondary_review_candidate_pool(
             existing_anchor_points.add(int(latent_candidate["anchor_top_point"]))
 
     for top_point_record in evidence_catalog.get("top_points", []):
-        latent_candidate = _build_regime_fragment_candidate_from_top_point(
+        latent_candidates = _build_regime_fragment_candidates_from_top_point(
             top_point_record=top_point_record,
             values_window=values_window,
             observed_mask_window=observed_mask_window,
@@ -1662,12 +1723,11 @@ def _build_secondary_review_candidate_pool(
             existing_anchor_points=existing_anchor_points,
             window_points=window_points,
         )
-        if latent_candidate is None:
-            continue
-        candidate_records.append(latent_candidate)
-        existing_span_keys.add(_span_key(latent_candidate["candidate_span"]))
-        if latent_candidate.get("anchor_top_point") is not None:
-            existing_anchor_points.add(int(latent_candidate["anchor_top_point"]))
+        for latent_candidate in latent_candidates:
+            candidate_records.append(latent_candidate)
+            existing_span_keys.add(_span_key(latent_candidate["candidate_span"]))
+            if latent_candidate.get("anchor_top_point") is not None:
+                existing_anchor_points.add(int(latent_candidate["anchor_top_point"]))
 
     for event_record in evidence_catalog.get("event_records", []):
         latent_candidate = _build_regime_fragment_candidate(
@@ -1721,7 +1781,12 @@ def _candidate_record_to_span_decision(
     candidate_type = str(candidate_record.get("candidate_type", "") or "")
     basis_type = candidate_record.get("basis_type")
     if not isinstance(basis_type, str) or not basis_type.strip():
-        basis_type = "top_point_reconstruction" if candidate_type == "top_point_fragment_candidate" else "direct_evidence"
+        if candidate_type == "top_point_fragment_candidate":
+            basis_type = "top_point_reconstruction"
+        elif candidate_type == "regime_fragment_candidate":
+            basis_type = "regime_fragment_restoration"
+        else:
+            basis_type = "direct_evidence"
     anchor_span = candidate_record.get("anchor_span") if isinstance(candidate_record.get("anchor_span"), list) else None
     anchor_top_point = candidate_record.get("anchor_top_point")
     try:
@@ -1734,6 +1799,11 @@ def _candidate_record_to_span_decision(
         if isinstance(tool_name, str) and str(tool_name).strip()
     ]
     support_reason = str(candidate_record.get("support_reason", "") or "").strip()
+    regime_side = candidate_record.get("regime_side")
+    if isinstance(regime_side, str):
+        regime_side = regime_side.strip() or None
+    else:
+        regime_side = None
     combined_reason = review_summary.strip()
     if support_reason:
         combined_reason = f"{review_summary.strip()} Original anchor: {support_reason}".strip()
@@ -1742,6 +1812,7 @@ def _candidate_record_to_span_decision(
         "basis_type": str(basis_type),
         "anchor_span": [int(anchor_span[0]), int(anchor_span[1])] if anchor_span else None,
         "anchor_top_point": anchor_top_point,
+        "regime_side": regime_side,
         "supporting_tools": supporting_tools,
         "left_observed_extension": 0,
         "right_observed_extension": 0,
@@ -2160,7 +2231,12 @@ def _validate_llm_span_alignment(
     warnings.extend([f"anomalous_spans: {w}" for w in final_warnings])
     warnings.extend([f"span_decisions: {w}" for w in decision_warnings])
 
-    allowed_basis_types = {"direct_evidence", "shoulder_expansion", "top_point_reconstruction"}
+    allowed_basis_types = {
+        "direct_evidence",
+        "shoulder_expansion",
+        "top_point_reconstruction",
+        "regime_fragment_restoration",
+    }
     top_point_indices = {
         int(item["t_index"])
         for item in catalog["top_points"]
@@ -2192,6 +2268,7 @@ def _validate_llm_span_alignment(
         reported_span = item.get("reported_span")
         anchor_span = item.get("anchor_span")
         anchor_top_point = item.get("anchor_top_point")
+        regime_side = item.get("regime_side")
         supporting_tools = item.get("supporting_tools", [])
         reason = item.get("reason", "")
 
@@ -2284,6 +2361,89 @@ def _validate_llm_span_alignment(
                 errors.append(
                     f"top_point_reconstruction reported_span {reported_span} is too long for a short-fragment reconstruction"
                 )
+
+        elif basis_type == "regime_fragment_restoration":
+            if regime_side not in {"pre_change", "post_change", "event_segment"}:
+                errors.append(
+                    f"regime_fragment_restoration reported_span {reported_span} requires regime_side in "
+                    "{pre_change, post_change, event_segment}"
+                )
+                continue
+            observed_support = _count_observed_points_between(
+                observed_mask_window,
+                reported_span[0],
+                reported_span[1],
+            )
+            if observed_support < 4 or observed_support > 24:
+                errors.append(
+                    f"regime_fragment_restoration reported_span {reported_span} must contain between 4 and 24 observed points"
+                )
+            anchored = False
+            if anchor_span is not None and _lookup_event_record_by_exact_anchor(
+                catalog,
+                anchor_span,
+                supporting_tools=supporting_tools,
+                anchor_top_point=anchor_top_point,
+            ) is not None:
+                anchored = True
+            if not anchored and anchor_top_point is not None:
+                for top_point in catalog["top_points"]:
+                    if not isinstance(top_point, dict):
+                        continue
+                    try:
+                        if int(top_point.get("t_index")) != int(anchor_top_point):
+                            continue
+                    except Exception:
+                        continue
+                    tool_name = str(top_point.get("tool_name", "") or "")
+                    if supporting_tools and tool_name not in supporting_tools:
+                        continue
+                    if tool_name in {"detect_mean_shift", "detect_ar", "detect_prophet"}:
+                        anchored = True
+                        break
+            if not anchored:
+                errors.append(
+                    f"regime_fragment_restoration reported_span {reported_span} is not anchored to regime-style detector evidence"
+                )
+                continue
+            if regime_side == "pre_change" and anchor_top_point is not None:
+                if reported_span[1] > int(anchor_top_point):
+                    errors.append(
+                        f"pre_change regime_fragment_restoration reported_span {reported_span} must not extend beyond anchor_top_point={anchor_top_point}"
+                    )
+                if int(anchor_top_point) - reported_span[1] > 1:
+                    errors.append(
+                        f"pre_change regime_fragment_restoration reported_span {reported_span} must terminate adjacent to anchor_top_point={anchor_top_point}"
+                    )
+            elif regime_side == "post_change" and anchor_top_point is not None:
+                if reported_span[0] < int(anchor_top_point):
+                    errors.append(
+                        f"post_change regime_fragment_restoration reported_span {reported_span} must start at or after anchor_top_point={anchor_top_point}"
+                    )
+                if reported_span[0] - int(anchor_top_point) > 1:
+                    errors.append(
+                        f"post_change regime_fragment_restoration reported_span {reported_span} must start adjacent to anchor_top_point={anchor_top_point}"
+                    )
+            elif regime_side == "event_segment":
+                if anchor_span is None:
+                    errors.append(
+                        f"event_segment regime_fragment_restoration reported_span {reported_span} requires anchor_span"
+                    )
+                else:
+                    left_extension = _count_observed_points_between(
+                        observed_mask_window,
+                        min(reported_span[0], anchor_span[0]),
+                        max(reported_span[0], anchor_span[0]) - 1,
+                    )
+                    right_extension = _count_observed_points_between(
+                        observed_mask_window,
+                        min(reported_span[1], anchor_span[1]) + 1,
+                        max(reported_span[1], anchor_span[1]),
+                    )
+                    if left_extension > 2 or right_extension > 2:
+                        errors.append(
+                            f"event_segment regime_fragment_restoration reported_span {reported_span} extends too far beyond anchor_span {anchor_span}"
+                        )
 
     return {
         "passed": len(errors) == 0,

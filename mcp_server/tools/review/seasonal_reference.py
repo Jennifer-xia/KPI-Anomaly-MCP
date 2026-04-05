@@ -124,6 +124,8 @@ def _normalize_candidate_record(
     review_priority = _safe_int(candidate.get("review_priority"), 0)
     basis_type = candidate.get("basis_type")
     basis_type = str(basis_type).strip() if isinstance(basis_type, str) and basis_type.strip() else None
+    regime_side = candidate.get("regime_side")
+    regime_side = str(regime_side).strip() if isinstance(regime_side, str) and str(regime_side).strip() else None
 
     return {
         "candidate_id": candidate_id,
@@ -143,6 +145,7 @@ def _normalize_candidate_record(
         "origin_trace_stage": str(candidate.get("origin_trace_stage", "")).strip() or None,
         "support_reason": str(candidate.get("support_reason", "")).strip(),
         "review_priority": review_priority,
+        "regime_side": regime_side,
     }
 
 
@@ -291,6 +294,53 @@ def _span_shape_similarity(current_seg: np.ndarray, reference_seg: np.ndarray) -
     return float(np.clip(np.dot(c, r) / denom, -1.0, 1.0))
 
 
+def _estimate_window_diff_scale(values_1d: np.ndarray, observed_mask_1d: np.ndarray) -> float:
+    values = np.asarray(values_1d, dtype=float).reshape(-1)
+    observed = np.asarray(observed_mask_1d, dtype=np.int32).reshape(-1) == 1
+    obs_values = values[observed & np.isfinite(values)]
+    if obs_values.size < 3:
+        return 1.0
+    diffs = np.abs(np.diff(obs_values))
+    finite_diffs = diffs[np.isfinite(diffs)]
+    if finite_diffs.size == 0:
+        return 1.0
+    return max(float(np.nanmedian(finite_diffs)), 1.0)
+
+
+def _estimate_local_span_prominence(
+    values_1d: np.ndarray,
+    observed_mask_1d: np.ndarray,
+    left: int,
+    right: int,
+    *,
+    diff_scale: float,
+) -> float:
+    values = np.asarray(values_1d, dtype=float).reshape(-1)
+    observed = np.asarray(observed_mask_1d, dtype=np.int32).reshape(-1) == 1
+    span_mask = np.zeros_like(observed, dtype=bool)
+    span_mask[left : right + 1] = True
+    span_values = values[span_mask & observed & np.isfinite(values)]
+    if span_values.size == 0:
+        return 0.0
+
+    context_values: List[float] = []
+    probe_left = max(0, int(left) - 8)
+    probe_right = min(int(values.shape[0]) - 1, int(right) + 8)
+    for idx in range(probe_left, probe_right + 1):
+        if span_mask[idx]:
+            continue
+        if not observed[idx] or not np.isfinite(values[idx]):
+            continue
+        context_values.append(float(values[idx]))
+    if len(context_values) < 3:
+        context_values = values[observed & np.isfinite(values)].tolist()
+    if len(context_values) < 3:
+        return 0.0
+
+    context_median = float(np.median(np.asarray(context_values, dtype=float)))
+    return float(np.max(np.abs(span_values - context_median)) / max(float(diff_scale), 1.0))
+
+
 def _candidate_review_against_reference(
     *,
     current_values_window: np.ndarray,
@@ -309,6 +359,16 @@ def _candidate_review_against_reference(
     current_observed = np.asarray(current_observed_mask, dtype=np.int32).reshape(-1) == 1
     reference_values = np.asarray(reference_values_window, dtype=float).reshape(-1)
     reference_observed = np.asarray(reference_observed_mask, dtype=np.int32).reshape(-1) == 1
+    candidate_basis_type = str(candidate_record.get("basis_type", "") or "")
+    anchor_source_tool = str(candidate_record.get("anchor_source_tool", "") or "")
+    observed_support_count = int(candidate_record.get("observed_support_count") or 0)
+    supporting_tool_count = len(
+        [
+            tool_name
+            for tool_name in candidate_record.get("supporting_tools", [])
+            if isinstance(tool_name, str) and tool_name.strip()
+        ]
+    )
 
     span_mask = np.zeros_like(current_observed, dtype=bool)
     span_mask[left : right + 1] = True
@@ -328,6 +388,16 @@ def _candidate_review_against_reference(
         current_observed & np.isfinite(current_values)
     ) else 0.0
     reference_window_median = float(reference_window_stats.get("median", 0.0))
+    current_window_diff_scale = _estimate_window_diff_scale(current_values, current_observed.astype(np.int32))
+    reference_window_diff_scale = _estimate_window_diff_scale(reference_values, reference_observed.astype(np.int32))
+    volatility_ratio = float(current_window_diff_scale / max(reference_window_diff_scale, 1.0))
+    local_prominence = _estimate_local_span_prominence(
+        current_values,
+        current_observed.astype(np.int32),
+        left,
+        right,
+        diff_scale=current_window_diff_scale,
+    )
 
     if overlap_current.size > 0:
         peak_deviation = float(np.max(np.abs(overlap_current - overlap_reference)) / robust_scale)
@@ -342,6 +412,7 @@ def _candidate_review_against_reference(
     review_vote = "uncertain"
     reason = "Reference contrast is inconclusive."
     candidate_type = str(candidate_record.get("candidate_type", "") or "")
+    high_volatility_guard_applied = False
     if not usable_for_override:
         review_vote = "uncertain"
         reason = "Reference window quality is insufficient for override decisions."
@@ -374,6 +445,32 @@ def _candidate_review_against_reference(
             review_vote = "uncertain"
             reason = "Latent regime fragment does not deviate enough from the reference window for restoration."
 
+    is_short_direct_spike = bool(
+        candidate_type in {"final_reported_span", "raw_verdict_span"}
+        and candidate_basis_type == "direct_evidence"
+        and anchor_source_tool == "detect_zscore"
+        and observed_support_count <= 3
+    )
+    if usable_for_override and is_short_direct_spike and volatility_ratio >= 1.35:
+        high_volatility_guard_applied = True
+        if not (
+            peak_deviation >= 9.0
+            and local_prominence >= 7.5
+            and window_level_shift >= 3.5
+            and supporting_tool_count >= 1
+        ):
+            review_vote = "reject"
+            reason = (
+                "High-volatility window: this short z-score-only spike differs from the reference day but is not "
+                "locally rare enough to qualify as an anomaly event."
+            )
+        elif review_vote == "support" and local_prominence < 8.5:
+            review_vote = "uncertain"
+            reason = (
+                "High-volatility window: the spike is deviant, but its local prominence is still too close to the "
+                "background spike scale for confident event reporting."
+            )
+
     return {
         "candidate_id": candidate_record.get("candidate_id", ""),
         "candidate_type": candidate_type,
@@ -383,6 +480,11 @@ def _candidate_review_against_reference(
         "peak_deviation_vs_reference": peak_deviation,
         "window_level_shift_vs_reference": window_level_shift,
         "shape_similarity": shape_similarity,
+        "current_window_diff_scale": float(current_window_diff_scale),
+        "reference_window_diff_scale": float(reference_window_diff_scale),
+        "volatility_ratio": float(volatility_ratio),
+        "local_prominence": float(local_prominence),
+        "high_volatility_guard_applied": bool(high_volatility_guard_applied),
         "review_vote": review_vote,
         "reason": reason,
     }
@@ -529,8 +631,8 @@ def _recommend_from_reviews(
 
     if not final_spans:
         priority_order = {
-            "top_point_fragment_candidate": 0,
-            "regime_fragment_candidate": 1,
+            "regime_fragment_candidate": 0,
+            "top_point_fragment_candidate": 1,
             "suppressed_formal_span": 2,
             "raw_verdict_span": 3,
         }

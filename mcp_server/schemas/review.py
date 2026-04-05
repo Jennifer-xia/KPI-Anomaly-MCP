@@ -41,6 +41,12 @@ ReviewCandidateAction = Literal[
     "adjust_boundary",
 ]
 
+RegimeSide = Literal[
+    "pre_change",
+    "post_change",
+    "event_segment",
+]
+
 
 class ReferenceWindowQuality(TypedDict):
     reference_csv_path: str
@@ -87,6 +93,7 @@ class ReviewCandidateRecord(TypedDict, total=False):
     origin_trace_stage: Optional[str]
     support_reason: str
     review_priority: int
+    regime_side: Optional[RegimeSide]
 
 
 class CandidatePoolSummary(TypedDict):
@@ -108,6 +115,11 @@ class CandidateReview(TypedDict, total=False):
     peak_deviation_vs_reference: Optional[float]
     window_level_shift_vs_reference: Optional[float]
     shape_similarity: Optional[float]
+    current_window_diff_scale: Optional[float]
+    reference_window_diff_scale: Optional[float]
+    volatility_ratio: Optional[float]
+    local_prominence: Optional[float]
+    high_volatility_guard_applied: bool
     review_vote: ReviewVote
     reason: str
 
@@ -138,5 +150,6 @@ __all__ = [
     "ReviewCandidateType",
     "ReviewCandidateSourceLevel",
     "ReviewCandidateAction",
+    "RegimeSide",
     "SeasonalReferenceReviewResult",
 ]
