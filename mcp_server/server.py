@@ -488,6 +488,8 @@ def classify_anomaly_event(
 
 @mcp.tool(name="review_seasonal_reference")
 def review_seasonal_reference(
+    candidate_records: Optional[List[Dict[str, Any]]] = None,
+    pool_summary: Optional[Dict[str, Any]] = None,
     final_spans: Optional[List[List[int]]] = None,
     raw_verdict_spans: Optional[List[List[int]]] = None,
     suppressed_evidence_spans: Optional[List[List[int]]] = None,
@@ -503,6 +505,8 @@ def review_seasonal_reference(
     [PHASE 5: SEASONAL REFERENCE REVIEW] Reviews the current window against a fixed same-KPI reference day.
     Use this tool after first-stage detector/classifier evidence has been gathered and before the final verdict.
     Args:
+        candidate_records: Structured first-stage candidate pool records. Client-owned and injected automatically.
+        pool_summary: Lightweight candidate-pool summary. Client-owned and injected automatically.
         final_spans: First-stage current final candidate spans (closed dense intervals [l, r]).
         raw_verdict_spans: Raw candidate spans before deterministic postprocessing.
         suppressed_evidence_spans: Tool-supported spans that were suppressed during first-stage reasoning.
@@ -523,6 +527,8 @@ def review_seasonal_reference(
         window_idx=window_idx,
         current_values=current_values,
         observed_mask=observed_mask,
+        candidate_records=candidate_records,
+        pool_summary=pool_summary,
         final_spans=final_spans,
         raw_verdict_spans=raw_verdict_spans,
         suppressed_evidence_spans=suppressed_evidence_spans,

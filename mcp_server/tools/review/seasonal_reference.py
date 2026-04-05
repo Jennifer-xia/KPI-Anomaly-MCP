@@ -14,6 +14,11 @@ from mcp_server.config.reference_days import (
     get_reference_csv_for_kpi,
 )
 from mcp_server.config.runtime_defaults import DEFAULT_WINDOW_POINTS
+from mcp_server.schemas.review import (
+    CandidatePoolSummary,
+    CandidateReview,
+    ReviewCandidateRecord,
+)
 
 
 DEFAULT_KPI_INTERVAL_SEC = 60
@@ -67,6 +72,78 @@ def _normalize_closed_spans(spans: Any, *, window_points: int) -> List[List[int]
             if span not in out:
                 out.append(span)
     return out
+
+
+def _normalize_candidate_record(
+    candidate: Any,
+    *,
+    window_points: int,
+) -> Optional[ReviewCandidateRecord]:
+    if not isinstance(candidate, dict):
+        return None
+    span = _normalize_closed_spans([candidate.get("candidate_span")], window_points=window_points)
+    if len(span) != 1:
+        return None
+    candidate_id = str(candidate.get("candidate_id", "")).strip()
+    candidate_type = str(candidate.get("candidate_type", "")).strip()
+    candidate_source_level = str(candidate.get("candidate_source_level", "")).strip()
+    anchor_kind = str(candidate.get("anchor_kind", "")).strip()
+    anchor_source_tool = str(candidate.get("anchor_source_tool", "")).strip()
+    anchor_span = _normalize_closed_spans([candidate.get("anchor_span")], window_points=window_points)
+    anchor_top_point = candidate.get("anchor_top_point")
+    try:
+        anchor_top_point = int(anchor_top_point) if anchor_top_point is not None else None
+    except Exception:
+        anchor_top_point = None
+
+    supporting_tools_raw = candidate.get("supporting_tools", [])
+    supporting_tools = [
+        str(tool_name).strip()
+        for tool_name in supporting_tools_raw
+        if isinstance(tool_name, str) and str(tool_name).strip()
+    ]
+
+    eligible_actions_raw = candidate.get("eligible_review_actions", [])
+    eligible_actions = [
+        str(action).strip()
+        for action in eligible_actions_raw
+        if isinstance(action, str) and str(action).strip()
+    ]
+
+    support_strength = candidate.get("support_strength", {})
+    if not isinstance(support_strength, dict):
+        support_strength = {}
+
+    origin_turn = candidate.get("origin_turn")
+    try:
+        origin_turn = int(origin_turn) if origin_turn is not None else None
+    except Exception:
+        origin_turn = None
+
+    observed_support_count = _safe_int(candidate.get("observed_support_count"), 0)
+    review_priority = _safe_int(candidate.get("review_priority"), 0)
+    basis_type = candidate.get("basis_type")
+    basis_type = str(basis_type).strip() if isinstance(basis_type, str) and basis_type.strip() else None
+
+    return {
+        "candidate_id": candidate_id,
+        "candidate_type": candidate_type,
+        "candidate_span": span[0],
+        "candidate_source_level": candidate_source_level,
+        "anchor_kind": anchor_kind,
+        "anchor_source_tool": anchor_source_tool,
+        "anchor_span": anchor_span[0] if anchor_span else None,
+        "anchor_top_point": anchor_top_point,
+        "supporting_tools": supporting_tools,
+        "basis_type": basis_type,
+        "support_strength": support_strength,
+        "observed_support_count": observed_support_count,
+        "eligible_review_actions": eligible_actions,
+        "origin_turn": origin_turn,
+        "origin_trace_stage": str(candidate.get("origin_trace_stage", "")).strip() or None,
+        "support_reason": str(candidate.get("support_reason", "")).strip(),
+        "review_priority": review_priority,
+    }
 
 
 def _load_reference_day_csv(reference_csv_path: Path) -> Dict[str, Any]:
@@ -220,11 +297,13 @@ def _candidate_review_against_reference(
     current_observed_mask: np.ndarray,
     reference_values_window: np.ndarray,
     reference_observed_mask: np.ndarray,
-    candidate_span: List[int],
-    candidate_source: str,
+    candidate_record: ReviewCandidateRecord,
     reference_window_stats: Dict[str, float],
     usable_for_override: bool,
-) -> Dict[str, Any]:
+    candidate_pool_summary: CandidatePoolSummary,
+) -> CandidateReview:
+    candidate_span = candidate_record["candidate_span"]
+    candidate_source = str(candidate_record.get("candidate_type", ""))
     left, right = int(candidate_span[0]), int(candidate_span[1])
     current_values = np.asarray(current_values_window, dtype=float).reshape(-1)
     current_observed = np.asarray(current_observed_mask, dtype=np.int32).reshape(-1) == 1
@@ -272,9 +351,21 @@ def _candidate_review_against_reference(
         review_vote = "reject"
         reason = "Candidate span is broadly consistent with the reference window and likely reflects normal periodic behavior."
 
+    if (
+        candidate_record.get("candidate_type") == "top_point_fragment_candidate"
+        and candidate_pool_summary.get("candidate_count_total", 0) <= 1
+        and review_vote == "uncertain"
+        and peak_deviation >= 2.25
+    ):
+        review_vote = "support"
+        reason = "Latent top-point fragment candidate remains unusually deviant relative to the fixed reference window."
+
     return {
+        "candidate_id": candidate_record.get("candidate_id", ""),
+        "candidate_type": candidate_record.get("candidate_type", ""),
         "candidate_span": [left, right],
         "candidate_source": candidate_source,
+        "candidate_source_level": candidate_record.get("candidate_source_level", ""),
         "peak_deviation_vs_reference": peak_deviation,
         "window_level_shift_vs_reference": window_level_shift,
         "shape_similarity": shape_similarity,
@@ -285,30 +376,96 @@ def _candidate_review_against_reference(
 
 def _build_candidate_pool(
     *,
-    final_spans: List[List[int]],
-    raw_verdict_spans: List[List[int]],
-    suppressed_evidence_spans: List[List[int]],
-) -> List[Tuple[List[int], str]]:
-    out: List[Tuple[List[int], str]] = []
-    seen = set()
-    for source_name, spans in [
-        ("final_evaluated", final_spans),
-        ("raw_verdict", raw_verdict_spans),
-        ("suppressed_evidence", suppressed_evidence_spans),
-    ]:
-        for span in spans:
-            key = (int(span[0]), int(span[1]))
-            if key in seen:
+    candidate_records: Optional[List[Dict[str, Any]]] = None,
+    final_spans: Optional[List[List[int]]] = None,
+    raw_verdict_spans: Optional[List[List[int]]] = None,
+    suppressed_evidence_spans: Optional[List[List[int]]] = None,
+    window_points: int,
+) -> Tuple[List[ReviewCandidateRecord], CandidatePoolSummary]:
+    normalized_records: List[ReviewCandidateRecord] = []
+    seen_ids = set()
+    if isinstance(candidate_records, list):
+        for candidate in candidate_records:
+            normalized = _normalize_candidate_record(candidate, window_points=window_points)
+            if normalized is None:
                 continue
-            seen.add(key)
-            out.append(([int(span[0]), int(span[1])], source_name))
-    return out
+            candidate_id = str(normalized.get("candidate_id", "")).strip()
+            if candidate_id and candidate_id in seen_ids:
+                continue
+            if candidate_id:
+                seen_ids.add(candidate_id)
+            normalized_records.append(normalized)
+    else:
+        fallback_records: List[ReviewCandidateRecord] = []
+        index_counters = {
+            "final_reported_span": 0,
+            "raw_verdict_span": 0,
+            "suppressed_formal_span": 0,
+        }
+        for candidate_type, source_level, spans in [
+            ("final_reported_span", "final_evaluated", final_spans or []),
+            ("raw_verdict_span", "raw_verdict", raw_verdict_spans or []),
+            ("suppressed_formal_span", "suppressed", suppressed_evidence_spans or []),
+        ]:
+            for span in _normalize_closed_spans(spans, window_points=window_points):
+                idx = index_counters[candidate_type]
+                index_counters[candidate_type] += 1
+                eligible_actions = ["keep", "reject", "adjust_boundary"]
+                if candidate_type != "final_reported_span":
+                    eligible_actions = ["restore", "adjust_boundary"]
+                if candidate_type == "suppressed_formal_span":
+                    eligible_actions = ["restore", "reject"]
+                fallback_records.append(
+                    {
+                        "candidate_id": f"{candidate_type}_{idx}",
+                        "candidate_type": candidate_type,
+                        "candidate_span": [int(span[0]), int(span[1])],
+                        "candidate_source_level": source_level,
+                        "anchor_kind": "event_span",
+                        "anchor_source_tool": "",
+                        "anchor_span": [int(span[0]), int(span[1])],
+                        "anchor_top_point": None,
+                        "supporting_tools": [],
+                        "basis_type": None,
+                        "support_strength": {},
+                        "observed_support_count": int(span[1] - span[0] + 1),
+                        "eligible_review_actions": eligible_actions,
+                        "origin_turn": None,
+                        "origin_trace_stage": None,
+                        "support_reason": "Fallback span candidate generated from the first-stage span lists.",
+                        "review_priority": 3 if candidate_type == "final_reported_span" else 2,
+                    }
+                )
+        normalized_records = fallback_records
+
+    summary: CandidatePoolSummary = {
+        "candidate_count_total": int(len(normalized_records)),
+        "candidate_count_final": int(
+            sum(1 for item in normalized_records if item.get("candidate_type") == "final_reported_span")
+        ),
+        "candidate_count_raw": int(
+            sum(1 for item in normalized_records if item.get("candidate_type") == "raw_verdict_span")
+        ),
+        "candidate_count_suppressed": int(
+            sum(1 for item in normalized_records if item.get("candidate_type") == "suppressed_formal_span")
+        ),
+        "candidate_count_latent_anchor": int(
+            sum(1 for item in normalized_records if item.get("candidate_type") == "top_point_fragment_candidate")
+        ),
+        "has_restorable_candidate": bool(
+            any("restore" in (item.get("eligible_review_actions") or []) for item in normalized_records)
+        ),
+        "has_adjustable_candidate": bool(
+            any("adjust_boundary" in (item.get("eligible_review_actions") or []) for item in normalized_records)
+        ),
+    }
+    return normalized_records, summary
 
 
 def _recommend_from_reviews(
     *,
     final_spans: List[List[int]],
-    candidate_reviews: List[Dict[str, Any]],
+    candidate_reviews: List[CandidateReview],
     usable_for_override: bool,
 ) -> Tuple[str, str]:
     if not usable_for_override:
@@ -337,7 +494,13 @@ def _recommend_from_reviews(
                     )
 
     if not final_spans:
+        priority_order = {
+            "raw_verdict_span": 0,
+            "suppressed_formal_span": 1,
+            "top_point_fragment_candidate": 2,
+        }
         supported = [item for item in non_final_reviews if item.get("review_vote") in {"support", "adjust_boundary"}]
+        supported.sort(key=lambda item: priority_order.get(str(item.get("candidate_type", "")), 99))
         if supported:
             chosen = supported[0]["candidate_span"]
             return "restore_candidate_span", (
@@ -360,6 +523,8 @@ def review_seasonal_reference(
     window_idx: int,
     current_values: Any,
     observed_mask: List[int],
+    candidate_records: Optional[List[Dict[str, Any]]] = None,
+    pool_summary: Optional[Dict[str, Any]] = None,
     final_spans: Optional[List[List[int]]] = None,
     raw_verdict_spans: Optional[List[List[int]]] = None,
     suppressed_evidence_spans: Optional[List[List[int]]] = None,
@@ -413,24 +578,33 @@ def review_seasonal_reference(
     )
     reference_stats = _compute_reference_window_stats(reference_values_window, reference_observed_window)
 
-    candidate_pool = _build_candidate_pool(
+    candidate_pool, computed_pool_summary = _build_candidate_pool(
+        candidate_records=candidate_records,
         final_spans=normalized_final_spans,
         raw_verdict_spans=normalized_raw_spans,
         suppressed_evidence_spans=normalized_suppressed_spans,
+        window_points=DEFAULT_WINDOW_POINTS,
     )
+    if isinstance(pool_summary, dict):
+        merged_pool_summary = {
+            **computed_pool_summary,
+            **{k: v for k, v in pool_summary.items() if k in computed_pool_summary},
+        }
+    else:
+        merged_pool_summary = computed_pool_summary
 
-    candidate_reviews: List[Dict[str, Any]] = []
-    for candidate_span, candidate_source in candidate_pool:
+    candidate_reviews: List[CandidateReview] = []
+    for candidate_record in candidate_pool:
         candidate_reviews.append(
             _candidate_review_against_reference(
                 current_values_window=current_values_arr,
                 current_observed_mask=observed_mask_arr,
                 reference_values_window=reference_values_window,
                 reference_observed_mask=reference_observed_window,
-                candidate_span=candidate_span,
-                candidate_source=candidate_source,
+                candidate_record=candidate_record,
                 reference_window_stats=reference_stats,
                 usable_for_override=bool(reference_quality["usable_for_override"]),
+                candidate_pool_summary=merged_pool_summary,
             )
         )
 
@@ -444,6 +618,7 @@ def review_seasonal_reference(
         "review_type": "seasonal_reference_review",
         "reference_window_quality": reference_quality,
         "reference_window_stats": reference_stats,
+        "candidate_pool_summary": merged_pool_summary,
         "candidate_reviews": candidate_reviews,
         "review_recommendation": recommendation,
         "review_summary": summary,
@@ -455,6 +630,9 @@ def review_seasonal_reference(
             "final_span_count": int(len(normalized_final_spans)),
             "raw_verdict_span_count": int(len(normalized_raw_spans)),
             "suppressed_evidence_span_count": int(len(normalized_suppressed_spans)),
+            "latent_anchor_candidate_count": int(
+                merged_pool_summary.get("candidate_count_latent_anchor", 0)
+            ),
             "span_decision_count": int(len(span_decisions or [])),
         },
     }

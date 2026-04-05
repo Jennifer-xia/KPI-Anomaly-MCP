@@ -349,6 +349,28 @@ def _summarize_mask_for_trace(mask: Any) -> Dict[str, Any]:
     }
 
 
+def _summarize_candidate_records_for_trace(candidate_records: Any) -> Dict[str, Any]:
+    records = candidate_records if isinstance(candidate_records, list) else []
+    preview: List[Dict[str, Any]] = []
+    for item in records[:3]:
+        if not isinstance(item, dict):
+            continue
+        preview.append(
+            {
+                "candidate_id": item.get("candidate_id"),
+                "candidate_type": item.get("candidate_type"),
+                "candidate_span": copy.deepcopy(item.get("candidate_span")),
+                "anchor_source_tool": item.get("anchor_source_tool"),
+                "anchor_top_point": item.get("anchor_top_point"),
+                "eligible_review_actions": copy.deepcopy(item.get("eligible_review_actions", [])),
+            }
+        )
+    return {
+        "count": int(len(records)),
+        "preview": preview,
+    }
+
+
 def _summarize_tool_arguments_for_trace(args: Dict[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for key, value in args.items():
@@ -358,6 +380,10 @@ def _summarize_tool_arguments_for_trace(args: Dict[str, Any]) -> Dict[str, Any]:
             out[key] = _summarize_timestamps_for_trace(value if isinstance(value, list) else None)
         elif key == "observed_mask":
             out[key] = _summarize_mask_for_trace(value)
+        elif key == "candidate_records":
+            out[key] = _summarize_candidate_records_for_trace(value)
+        elif key == "pool_summary":
+            out[key] = copy.deepcopy(value if isinstance(value, dict) else {})
         else:
             out[key] = copy.deepcopy(value)
     return out
@@ -496,6 +522,8 @@ def _sanitize_assistant_message_for_history(message_payload: Dict[str, Any]) -> 
             "window_idx",
             "current_values",
             "observed_mask",
+            "candidate_records",
+            "pool_summary",
         ]:
             parsed_args.pop(field, None)
         fn_block["arguments"] = json.dumps(parsed_args, ensure_ascii=False)
@@ -892,6 +920,378 @@ def _estimate_observed_diff_scale(values_dense: np.ndarray, observed_mask_dense:
         return 1.0
     scale = float(np.nanmedian(finite_diffs))
     return max(scale, 1.0)
+
+
+def _estimate_local_observed_baseline(
+    values_dense: np.ndarray,
+    observed_mask_dense: np.ndarray,
+    anchor_idx: int,
+    radius: int = 8,
+) -> Optional[float]:
+    values = np.asarray(values_dense, dtype=float).reshape(-1)
+    observed = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1) == 1
+    anchor_idx = int(anchor_idx)
+    left = max(0, anchor_idx - int(radius))
+    right = min(int(values.shape[0]) - 1, anchor_idx + int(radius))
+    local_values: List[float] = []
+    for idx in range(left, right + 1):
+        if idx == anchor_idx:
+            continue
+        if not bool(observed[idx]) or not np.isfinite(values[idx]):
+            continue
+        local_values.append(float(values[idx]))
+    if not local_values:
+        return None
+    return float(np.median(np.asarray(local_values, dtype=float)))
+
+
+def _lookup_event_record_by_span(
+    evidence_catalog: Dict[str, Any],
+    span: List[int],
+) -> Optional[Dict[str, Any]]:
+    target_key = _span_key(span)
+    for record in evidence_catalog.get("event_records", []):
+        if not isinstance(record, dict):
+            continue
+        record_span = record.get("span")
+        if not isinstance(record_span, list) or len(record_span) < 2:
+            continue
+        if _span_key(record_span) == target_key:
+            return record
+    return None
+
+
+def _lookup_top_point_record(
+    evidence_catalog: Dict[str, Any],
+    top_point_index: int,
+    tool_name: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    for record in evidence_catalog.get("top_points", []):
+        if not isinstance(record, dict):
+            continue
+        if record.get("t_index") is None:
+            continue
+        try:
+            record_idx = int(record.get("t_index"))
+        except Exception:
+            continue
+        if record_idx != int(top_point_index):
+            continue
+        record_tool_name = str(record.get("tool_name", "")).strip()
+        if tool_name and record_tool_name and record_tool_name != str(tool_name):
+            continue
+        return record
+    return None
+
+
+def _make_candidate_record(
+    *,
+    candidate_id: str,
+    candidate_type: str,
+    candidate_span: List[int],
+    candidate_source_level: str,
+    anchor_kind: str,
+    anchor_source_tool: str,
+    anchor_span: Optional[List[int]],
+    anchor_top_point: Optional[int],
+    supporting_tools: List[str],
+    basis_type: Optional[str],
+    support_strength: Dict[str, Any],
+    observed_support_count: int,
+    eligible_review_actions: List[str],
+    support_reason: str,
+    review_priority: int,
+    origin_turn: Optional[int] = None,
+    origin_trace_stage: Optional[str] = "agent_call",
+) -> Dict[str, Any]:
+    return {
+        "candidate_id": str(candidate_id),
+        "candidate_type": str(candidate_type),
+        "candidate_span": [int(candidate_span[0]), int(candidate_span[1])],
+        "candidate_source_level": str(candidate_source_level),
+        "anchor_kind": str(anchor_kind),
+        "anchor_source_tool": str(anchor_source_tool),
+        "anchor_span": [int(anchor_span[0]), int(anchor_span[1])] if anchor_span else None,
+        "anchor_top_point": int(anchor_top_point) if anchor_top_point is not None else None,
+        "supporting_tools": [str(tool_name) for tool_name in supporting_tools if str(tool_name).strip()],
+        "basis_type": str(basis_type) if isinstance(basis_type, str) and basis_type.strip() else None,
+        "support_strength": copy.deepcopy(support_strength),
+        "observed_support_count": int(observed_support_count),
+        "eligible_review_actions": [str(action) for action in eligible_review_actions if str(action).strip()],
+        "origin_turn": int(origin_turn) if origin_turn is not None else None,
+        "origin_trace_stage": origin_trace_stage,
+        "support_reason": str(support_reason),
+        "review_priority": int(review_priority),
+    }
+
+
+def _build_top_point_fragment_candidate(
+    *,
+    top_point_record: Dict[str, Any],
+    values_window: np.ndarray,
+    observed_mask_window: np.ndarray,
+    existing_span_keys: set[Tuple[int, int]],
+    existing_anchor_points: set[int],
+    evidence_catalog: Dict[str, Any],
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Optional[Dict[str, Any]]:
+    try:
+        anchor_idx = int(top_point_record.get("t_index"))
+    except Exception:
+        return None
+    if not (0 <= anchor_idx < int(window_points)):
+        return None
+    if anchor_idx in existing_anchor_points:
+        return None
+
+    values = np.asarray(values_window, dtype=float).reshape(-1)
+    observed = np.asarray(observed_mask_window, dtype=np.int32).reshape(-1)
+    if not np.isfinite(values[anchor_idx]) or int(observed[anchor_idx]) != 1:
+        return None
+
+    for event_record in evidence_catalog.get("event_records", []):
+        if not isinstance(event_record, dict):
+            continue
+        event_top_point = event_record.get("top_point_index")
+        try:
+            if event_top_point is None or int(event_top_point) != anchor_idx:
+                continue
+        except Exception:
+            continue
+        event_span = event_record.get("span")
+        if isinstance(event_span, list) and len(event_span) >= 2:
+            return None
+
+    score_value = top_point_record.get("z")
+    if score_value is None:
+        score_value = top_point_record.get("score")
+    try:
+        score_value = float(score_value)
+    except Exception:
+        return None
+    if abs(float(score_value)) < 10.0:
+        return None
+
+    diff_scale = _estimate_observed_diff_scale(values, observed)
+    hard_jump = max(4.0 * diff_scale, 400.0)
+    baseline = _estimate_local_observed_baseline(values, observed, anchor_idx)
+    if baseline is None:
+        return None
+    anchor_deviation = abs(float(values[anchor_idx]) - float(baseline))
+    if anchor_deviation < max(5.0 * diff_scale, 600.0):
+        return None
+
+    prev_idx = _previous_observed_index(observed, anchor_idx - 1)
+    next_idx = _next_observed_index(observed, anchor_idx + 1)
+    if prev_idx is None or next_idx is None:
+        return None
+    if not np.isfinite(values[prev_idx]) or not np.isfinite(values[next_idx]):
+        return None
+    if abs(float(values[anchor_idx] - values[prev_idx])) < hard_jump:
+        return None
+    if abs(float(values[next_idx] - values[anchor_idx])) < hard_jump:
+        return None
+
+    left = int(prev_idx)
+    right = int(next_idx)
+    next2_idx = _next_observed_index(observed, next_idx + 1)
+    if next2_idx is not None and np.isfinite(values[next2_idx]):
+        first_recovery = float(values[next_idx] - values[anchor_idx])
+        second_recovery = float(values[next2_idx] - values[next_idx])
+        if (
+            first_recovery != 0.0
+            and second_recovery != 0.0
+            and np.sign(first_recovery) == np.sign(second_recovery)
+            and abs(second_recovery) >= max(2.5 * diff_scale, 400.0)
+        ):
+            right = int(next2_idx)
+
+    span = [int(left), int(right)]
+    normalized_spans, _warnings = _normalize_predicted_spans([span], window_points=window_points)
+    if len(normalized_spans) != 1:
+        return None
+    span = normalized_spans[0]
+    span_key = _span_key(span)
+    if span_key in existing_span_keys:
+        return None
+
+    observed_support_count = _count_observed_points_between(observed, span[0], span[1])
+    if observed_support_count < 3 or observed_support_count > 4:
+        return None
+
+    return _make_candidate_record(
+        candidate_id=f"latent_top_point_{anchor_idx}",
+        candidate_type="top_point_fragment_candidate",
+        candidate_span=span,
+        candidate_source_level="latent_anchor",
+        anchor_kind="top_point",
+        anchor_source_tool=str(top_point_record.get("tool_name", "") or ""),
+        anchor_span=None,
+        anchor_top_point=anchor_idx,
+        supporting_tools=[str(top_point_record.get("tool_name", "") or "")],
+        basis_type="top_point_reconstruction",
+        support_strength={
+            "primary_score": top_point_record.get("score"),
+            "primary_z": top_point_record.get("z"),
+            "primary_threshold": None,
+            "exceed_count": None,
+            "exceed_ratio": None,
+        },
+        observed_support_count=observed_support_count,
+        eligible_review_actions=["restore", "adjust_boundary"],
+        support_reason=(
+            "Strong detector top_point remains available as a short latent fragment candidate for secondary review."
+        ),
+        review_priority=1,
+    )
+
+
+def _build_secondary_review_candidate_pool(
+    *,
+    final_spans: List[List[int]],
+    raw_verdict_spans: List[List[int]],
+    suppressed_evidence_spans: List[List[int]],
+    span_decisions: List[Dict[str, Any]],
+    evidence_catalog: Dict[str, Any],
+    values_window: np.ndarray,
+    observed_mask_window: np.ndarray,
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    candidate_records: List[Dict[str, Any]] = []
+    existing_span_keys: set[Tuple[int, int]] = set()
+    existing_anchor_points: set[int] = set()
+
+    raw_decision_by_span = {
+        _span_key(item["reported_span"]): item
+        for item in span_decisions
+        if isinstance(item, dict) and isinstance(item.get("reported_span"), list) and len(item["reported_span"]) >= 2
+    }
+
+    type_specs = [
+        ("final_reported_span", "final_evaluated", final_spans, 3),
+        ("raw_verdict_span", "raw_verdict", raw_verdict_spans, 2),
+        ("suppressed_formal_span", "suppressed", suppressed_evidence_spans, 2),
+    ]
+    type_counters: Dict[str, int] = {item[0]: 0 for item in type_specs}
+
+    for candidate_type, source_level, spans, priority in type_specs:
+        for span in spans:
+            span_key = _span_key(span)
+            decision = raw_decision_by_span.get(span_key)
+            anchor_span = None
+            anchor_top_point = None
+            basis_type = None
+            supporting_tools: List[str] = []
+            support_reason = f"Structured first-stage candidate preserved as {candidate_type}."
+            anchor_source_tool = ""
+            support_strength = {
+                "primary_score": None,
+                "primary_z": None,
+                "primary_threshold": None,
+                "exceed_count": None,
+                "exceed_ratio": None,
+            }
+
+            if isinstance(decision, dict):
+                basis_type = decision.get("basis_type")
+                anchor_span = decision.get("anchor_span") if isinstance(decision.get("anchor_span"), list) else None
+                anchor_top_point = _infer_anchor_top_point(decision, evidence_catalog)
+                supporting_tools = [
+                    str(tool_name)
+                    for tool_name in decision.get("supporting_tools", [])
+                    if isinstance(tool_name, str) and str(tool_name).strip()
+                ]
+                support_reason = str(decision.get("reason", support_reason))
+                if supporting_tools:
+                    anchor_source_tool = supporting_tools[0]
+
+            event_record = _lookup_event_record_by_span(evidence_catalog, anchor_span or span)
+            if isinstance(event_record, dict):
+                anchor_source_tool = str(event_record.get("tool_name", "") or anchor_source_tool)
+                support_strength["primary_score"] = event_record.get("score")
+                if anchor_top_point is None and event_record.get("top_point_index") is not None:
+                    try:
+                        anchor_top_point = int(event_record.get("top_point_index"))
+                    except Exception:
+                        anchor_top_point = None
+
+            if anchor_top_point is not None:
+                top_point_record = _lookup_top_point_record(evidence_catalog, anchor_top_point, anchor_source_tool or None)
+                if isinstance(top_point_record, dict):
+                    support_strength["primary_score"] = top_point_record.get("score", support_strength["primary_score"])
+                    support_strength["primary_z"] = top_point_record.get("z")
+
+            eligible_actions = ["restore", "adjust_boundary"]
+            if candidate_type == "final_reported_span":
+                eligible_actions = ["keep", "reject", "adjust_boundary"]
+            elif candidate_type == "suppressed_formal_span":
+                eligible_actions = ["restore", "reject"]
+
+            candidate_records.append(
+                _make_candidate_record(
+                    candidate_id=f"{candidate_type}_{type_counters[candidate_type]}",
+                    candidate_type=candidate_type,
+                    candidate_span=span,
+                    candidate_source_level=source_level,
+                    anchor_kind="top_point" if basis_type == "top_point_reconstruction" and anchor_top_point is not None else "event_span",
+                    anchor_source_tool=anchor_source_tool,
+                    anchor_span=anchor_span or (span if candidate_type == "suppressed_formal_span" else None),
+                    anchor_top_point=anchor_top_point,
+                    supporting_tools=supporting_tools,
+                    basis_type=basis_type,
+                    support_strength=support_strength,
+                    observed_support_count=_count_observed_points_between(observed_mask_window, span[0], span[1]),
+                    eligible_review_actions=eligible_actions,
+                    support_reason=support_reason,
+                    review_priority=priority,
+                )
+            )
+            type_counters[candidate_type] += 1
+            existing_span_keys.add(span_key)
+            if anchor_top_point is not None:
+                existing_anchor_points.add(int(anchor_top_point))
+
+    for top_point_record in evidence_catalog.get("top_points", []):
+        if not isinstance(top_point_record, dict):
+            continue
+        latent_candidate = _build_top_point_fragment_candidate(
+            top_point_record=top_point_record,
+            values_window=values_window,
+            observed_mask_window=observed_mask_window,
+            existing_span_keys=existing_span_keys,
+            existing_anchor_points=existing_anchor_points,
+            evidence_catalog=evidence_catalog,
+            window_points=window_points,
+        )
+        if latent_candidate is None:
+            continue
+        candidate_records.append(latent_candidate)
+        existing_span_keys.add(_span_key(latent_candidate["candidate_span"]))
+        if latent_candidate.get("anchor_top_point") is not None:
+            existing_anchor_points.add(int(latent_candidate["anchor_top_point"]))
+
+    pool_summary = {
+        "candidate_count_total": int(len(candidate_records)),
+        "candidate_count_final": int(
+            sum(1 for item in candidate_records if item.get("candidate_type") == "final_reported_span")
+        ),
+        "candidate_count_raw": int(
+            sum(1 for item in candidate_records if item.get("candidate_type") == "raw_verdict_span")
+        ),
+        "candidate_count_suppressed": int(
+            sum(1 for item in candidate_records if item.get("candidate_type") == "suppressed_formal_span")
+        ),
+        "candidate_count_latent_anchor": int(
+            sum(1 for item in candidate_records if item.get("candidate_type") == "top_point_fragment_candidate")
+        ),
+        "has_restorable_candidate": bool(
+            any("restore" in (item.get("eligible_review_actions") or []) for item in candidate_records)
+        ),
+        "has_adjustable_candidate": bool(
+            any("adjust_boundary" in (item.get("eligible_review_actions") or []) for item in candidate_records)
+        ),
+    }
+    return candidate_records, pool_summary
 
 
 def _infer_anchor_top_point(
@@ -1711,6 +2111,8 @@ class QwenMCPAgentRunner:
                 "window_idx",
                 "current_values",
                 "observed_mask",
+                "candidate_records",
+                "pool_summary",
             ]
             if "properties" in schema:
                 for k in keys_to_remove:
@@ -2292,6 +2694,8 @@ class QwenMCPAgentRunner:
                             "window_idx",
                             "current_values",
                             "observed_mask",
+                            "candidate_records",
+                            "pool_summary",
                         ]
                         if k in args
                     ]
@@ -2337,6 +2741,41 @@ class QwenMCPAgentRunner:
                             args["timestamps_ms"] = list(current_ts_window)
                         preprocess_context_policy = "window_self"
                     elif func_name == "review_seasonal_reference":
+                        review_final_spans, _ = _normalize_predicted_spans(
+                            args.get("final_spans", []),
+                            window_points=DEFAULT_WINDOW_POINTS,
+                        )
+                        review_raw_spans, _ = _normalize_predicted_spans(
+                            args.get("raw_verdict_spans", []),
+                            window_points=DEFAULT_WINDOW_POINTS,
+                        )
+                        review_suppressed_spans, _ = _normalize_predicted_spans(
+                            args.get("suppressed_evidence_spans", []),
+                            window_points=DEFAULT_WINDOW_POINTS,
+                        )
+                        review_span_decisions, _ = _normalize_span_decisions(
+                            args.get("span_decisions", []),
+                            window_points=DEFAULT_WINDOW_POINTS,
+                        )
+                        review_candidate_records, review_pool_summary = _build_secondary_review_candidate_pool(
+                            final_spans=review_final_spans,
+                            raw_verdict_spans=review_raw_spans,
+                            suppressed_evidence_spans=review_suppressed_spans,
+                            span_decisions=review_span_decisions,
+                            evidence_catalog=_extract_tool_evidence_catalog(
+                                run_log_trace,
+                                window_points=DEFAULT_WINDOW_POINTS,
+                            ),
+                            values_window=current_X_window,
+                            observed_mask_window=raw_observed_mask_window,
+                            window_points=DEFAULT_WINDOW_POINTS,
+                        )
+                        args["final_spans"] = review_final_spans
+                        args["raw_verdict_spans"] = review_raw_spans
+                        args["suppressed_evidence_spans"] = review_suppressed_spans
+                        args["span_decisions"] = review_span_decisions
+                        args["candidate_records"] = review_candidate_records
+                        args["pool_summary"] = review_pool_summary
                         args["kpi_id"] = str(target_machine)
                         args["current_csv_path"] = current_csv_path
                         args["window_idx"] = int(current_window_idx)
@@ -2767,6 +3206,8 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     "secondary_review_tool_output": {},
                     "secondary_review_recommendation": None,
                     "secondary_review_summary": None,
+                    "secondary_review_candidate_pool_summary": {},
+                    "secondary_review_candidate_records_trace": {},
                     "evidence_positive_indices": [],
                     "predicted_positive_indices": [],
                     "pred_label_1d_evidence": [0] * DEFAULT_WINDOW_POINTS,
@@ -2906,6 +3347,8 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                         "secondary_review_tool_output": {},
                         "secondary_review_recommendation": None,
                         "secondary_review_summary": None,
+                        "secondary_review_candidate_pool_summary": {},
+                        "secondary_review_candidate_records_trace": {},
                         "evidence_positive_indices": [],
                         "predicted_positive_indices": [],
                         "pred_label_1d_evidence": [0] * DEFAULT_WINDOW_POINTS,
@@ -3273,6 +3716,12 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                 "secondary_review_summary": (
                     secondary_review_trace.get("tool_result", {}) or {}
                 ).get("review_summary"),
+                "secondary_review_candidate_pool_summary": (
+                    secondary_review_trace.get("tool_arguments", {}) or {}
+                ).get("pool_summary", {}),
+                "secondary_review_candidate_records_trace": (
+                    secondary_review_trace.get("tool_arguments", {}) or {}
+                ).get("candidate_records", {}),
                 "evidence_positive_indices": np.where(evidence_label_window == 1)[0].astype(int).tolist(),
                 "predicted_positive_indices": np.where(pred_label_window == 1)[0].astype(int).tolist(),
                 "pred_label_1d_evidence": evidence_label_window.astype(int).tolist(),

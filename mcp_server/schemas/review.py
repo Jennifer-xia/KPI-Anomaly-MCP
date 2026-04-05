@@ -19,6 +19,27 @@ ReviewVote = Literal[
     "uncertain",
 ]
 
+ReviewCandidateType = Literal[
+    "final_reported_span",
+    "raw_verdict_span",
+    "suppressed_formal_span",
+    "top_point_fragment_candidate",
+]
+
+ReviewCandidateSourceLevel = Literal[
+    "final_evaluated",
+    "raw_verdict",
+    "suppressed",
+    "latent_anchor",
+]
+
+ReviewCandidateAction = Literal[
+    "keep",
+    "reject",
+    "restore",
+    "adjust_boundary",
+]
+
 
 class ReferenceWindowQuality(TypedDict):
     reference_csv_path: str
@@ -39,9 +60,50 @@ class ReferenceWindowStats(TypedDict):
     max: float
 
 
+class CandidateSupportStrength(TypedDict, total=False):
+    primary_score: Optional[float]
+    primary_z: Optional[float]
+    primary_threshold: Optional[float]
+    exceed_count: Optional[int]
+    exceed_ratio: Optional[float]
+
+
+class ReviewCandidateRecord(TypedDict, total=False):
+    candidate_id: str
+    candidate_type: ReviewCandidateType
+    candidate_span: List[int]
+    candidate_source_level: ReviewCandidateSourceLevel
+    anchor_kind: Literal["event_span", "top_point"]
+    anchor_source_tool: str
+    anchor_span: Optional[List[int]]
+    anchor_top_point: Optional[int]
+    supporting_tools: List[str]
+    basis_type: Optional[str]
+    support_strength: CandidateSupportStrength
+    observed_support_count: int
+    eligible_review_actions: List[ReviewCandidateAction]
+    origin_turn: Optional[int]
+    origin_trace_stage: Optional[str]
+    support_reason: str
+    review_priority: int
+
+
+class CandidatePoolSummary(TypedDict):
+    candidate_count_total: int
+    candidate_count_final: int
+    candidate_count_raw: int
+    candidate_count_suppressed: int
+    candidate_count_latent_anchor: int
+    has_restorable_candidate: bool
+    has_adjustable_candidate: bool
+
+
 class CandidateReview(TypedDict, total=False):
+    candidate_id: str
+    candidate_type: ReviewCandidateType
     candidate_span: List[int]
     candidate_source: str
+    candidate_source_level: ReviewCandidateSourceLevel
     peak_deviation_vs_reference: Optional[float]
     window_level_shift_vs_reference: Optional[float]
     shape_similarity: Optional[float]
@@ -53,6 +115,7 @@ class SeasonalReferenceReviewResult(TypedDict, total=False):
     review_type: Literal["seasonal_reference_review"]
     reference_window_quality: ReferenceWindowQuality
     reference_window_stats: ReferenceWindowStats
+    candidate_pool_summary: CandidatePoolSummary
     candidate_reviews: List[CandidateReview]
     review_recommendation: ReviewRecommendation
     review_summary: str
@@ -64,7 +127,12 @@ __all__ = [
     "ReviewVote",
     "ReferenceWindowQuality",
     "ReferenceWindowStats",
+    "CandidateSupportStrength",
+    "ReviewCandidateRecord",
+    "CandidatePoolSummary",
     "CandidateReview",
+    "ReviewCandidateType",
+    "ReviewCandidateSourceLevel",
+    "ReviewCandidateAction",
     "SeasonalReferenceReviewResult",
 ]
-
