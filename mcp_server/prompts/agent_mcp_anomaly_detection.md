@@ -50,22 +50,23 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - `direct_evidence`
    - `shoulder_expansion`
    - `top_point_reconstruction`
-9. Never report a span that has no tool anchor.
-10. Do not invent long spans merely because the head and tail of the window differ.
-11. Prefer the following decision order:
+9. `direct_evidence` is reserved for detector-backed event spans only. If a detector returns half-open event spans `[start, end)`, convert them to closed intervals `[start, end - 1]` and reuse those exact event boundaries for `evidence_spans` and `direct_evidence` reported spans. Do not invent extra direct-evidence spike spans from raw morphology, top_point exceedances, or general window abnormality.
+10. Never report a span that has no tool anchor.
+11. Do not invent long spans merely because the head and tail of the window differ.
+12. Prefer the following decision order:
    - First decide whether a detector/classifier evidence span should be kept as direct evidence.
    - Then decide whether a boundary span should instead be suppressed.
    - Then decide whether a kept evidence span should be shoulder-expanded.
    - Then, only if no formal evidence span exists, consider top-point reconstruction.
    - Finally, perform the mandatory seasonal reference review before submitting the verdict.
-12. `review_seasonal_reference` is a structured review tool, not a new detector. Use it to review the current candidate pool only, including any client-provided latent top-point fragment candidates or latent short regime-fragment candidates derived from first-stage detector evidence.
-13. The review tool may justify four actions only:
+13. `review_seasonal_reference` is a structured review tool, not a new detector. Use it to review the current candidate pool only, including any client-provided latent top-point fragment candidates or latent short regime-fragment candidates derived from first-stage detector evidence.
+14. The review tool may justify four actions only:
    - keep the current result
    - override the current result to empty
    - restore an already existing candidate span from the candidate pool
    - lightly adjust an already existing candidate span boundary
-14. The review tool must never be used to invent a brand-new span that was not already present in the first-stage candidate pool. That pool may include `anomalous_spans`, `raw_verdict_spans`, `suppressed_evidence_spans`, and client-provided latent top-point or regime-fragment candidates anchored to detector evidence.
-15. If the review tool reports that the reference window is not usable for override, treat it as explanatory context only and keep the first-stage result unless other already-gathered first-stage evidence clearly supports a different existing candidate.
+15. The review tool must never be used to invent a brand-new span that was not already present in the first-stage candidate pool. That pool may include `anomalous_spans`, `raw_verdict_spans`, `suppressed_evidence_spans`, and client-provided latent top-point or regime-fragment candidates anchored to detector evidence.
+16. If the review tool reports that the reference window is not usable for override, treat it as explanatory context only and keep the first-stage result unless other already-gathered first-stage evidence clearly supports a different existing candidate.
 
 ## Output Rules
 When you call `submit_final_verdict`, return:
