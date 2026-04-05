@@ -8,7 +8,7 @@
 - `LLM` 负责阅读原始窗口数据、选择工具、整合证据并给出最终判断
 - `client_online_agent_mcp.py` 负责单日实验主控、状态机执行、日志与评测
 
-当前主实验已经不再包含 SMD 多维实验分支，默认场景为：
+默认场景为：
 - 单个 KPI
 - 单天序列
 - 自然日补齐为 `1440` 点
@@ -162,8 +162,3 @@ $env:KPI_CSV_PATH = "D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\t
 .\.venv\Scripts\python.exe client_online_agent_mcp.py
 ```
 
-## 当前状态
-当前主线目标不是继续扩功能，而是：
-- 在 19 个指定异常日上验证整体泛化表现
-- 保持主流程、评测口径和日志结构稳定
-- 后续如需扩展，再在现有 KPI 主框架之上增加新模块
