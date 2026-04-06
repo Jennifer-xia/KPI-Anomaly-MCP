@@ -379,6 +379,7 @@ def _candidate_review_against_reference(
     reference_span_values = reference_values[span_mask & reference_observed & np.isfinite(reference_values)]
     overlap_current = current_values[overlap_mask]
     overlap_reference = reference_values[overlap_mask]
+    outside_span_values = current_values[(~span_mask) & current_observed & np.isfinite(current_values)]
 
     robust_scale = max(
         abs(_safe_float(reference_window_stats.get("iqr", 0.0))) * 0.7413,
@@ -398,6 +399,15 @@ def _candidate_review_against_reference(
         left,
         right,
         diff_scale=current_window_diff_scale,
+    )
+    candidate_median = float(np.median(current_span_values)) if current_span_values.size > 0 else current_window_median
+    outside_median = (
+        float(np.median(outside_span_values))
+        if outside_span_values.size >= 3
+        else current_window_median
+    )
+    candidate_vs_outside_shift = float(
+        abs(candidate_median - outside_median) / max(current_window_diff_scale, 1.0)
     )
 
     if overlap_current.size > 0:
@@ -457,6 +467,7 @@ def _candidate_review_against_reference(
                 peak_deviation >= 1.6
                 and observed_support_count >= 8
                 and local_prominence >= 5.5
+                and candidate_vs_outside_shift >= 1.4
                 and (window_level_shift >= 1.1 or peak_deviation >= 3.0)
                 and candidate_span_width <= 24
             ):
@@ -470,6 +481,7 @@ def _candidate_review_against_reference(
                 peak_deviation >= 1.5
                 and observed_support_count >= 6
                 and local_prominence >= 5.0
+                and candidate_vs_outside_shift >= 1.25
                 and (window_level_shift >= 1.0 or peak_deviation >= 2.0)
                 and candidate_span_width <= 20
             ):
@@ -489,6 +501,7 @@ def _candidate_review_against_reference(
         and observed_support_count >= 8
         and local_prominence >= 6.0
         and peak_deviation >= 1.5
+        and candidate_vs_outside_shift >= 1.3
         and (window_level_shift >= 1.0 or peak_deviation >= 2.75)
         and candidate_span_width <= 20
     ):
@@ -505,6 +518,7 @@ def _candidate_review_against_reference(
         and observed_support_count >= 6
         and local_prominence >= 5.0
         and peak_deviation >= 1.3
+        and candidate_vs_outside_shift >= 1.2
         and (window_level_shift >= 1.0 or peak_deviation >= 2.1)
         and candidate_span_width <= 18
     ):
@@ -519,6 +533,7 @@ def _candidate_review_against_reference(
         and observed_support_count >= 10
         and local_prominence >= 6.5
         and peak_deviation >= 1.6
+        and candidate_vs_outside_shift >= 1.35
         and window_level_shift >= 1.0
         and candidate_span_width <= 18
     ):
@@ -570,6 +585,7 @@ def _candidate_review_against_reference(
         "regime_side": regime_side,
         "peak_deviation_vs_reference": peak_deviation,
         "window_level_shift_vs_reference": window_level_shift,
+        "candidate_vs_outside_shift": float(candidate_vs_outside_shift),
         "shape_similarity": shape_similarity,
         "current_window_diff_scale": float(current_window_diff_scale),
         "reference_window_diff_scale": float(reference_window_diff_scale),
@@ -714,7 +730,10 @@ def _recommend_from_reviews(
         if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
             return 3
         observed_support_count = int(item.get("observed_support_count") or 0)
-        if str(item.get("regime_side", "") or "") == "event_segment" and observed_support_count > 20:
+        candidate_vs_outside_shift = _safe_float(item.get("candidate_vs_outside_shift"))
+        if str(item.get("regime_side", "") or "") == "event_segment" and (
+            observed_support_count > 18 or candidate_vs_outside_shift < 1.5
+        ):
             return 1
         return {
             "post_change": 0,
@@ -730,6 +749,7 @@ def _recommend_from_reviews(
             "raw_verdict_span": 3,
         }
         observed_support_count = int(item.get("observed_support_count") or 0)
+        candidate_vs_outside_shift = _safe_float(item.get("candidate_vs_outside_shift"))
         compactness_rank = observed_support_count
         if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
             compactness_rank = -observed_support_count
@@ -737,6 +757,7 @@ def _recommend_from_reviews(
             type_order.get(str(item.get("candidate_type", "") or ""), 99),
             _regime_side_rank(item),
             -_vote_rank(item),
+            -candidate_vs_outside_shift,
             compactness_rank,
             -_safe_float(item.get("window_level_shift_vs_reference")),
             -_safe_float(item.get("peak_deviation_vs_reference")),

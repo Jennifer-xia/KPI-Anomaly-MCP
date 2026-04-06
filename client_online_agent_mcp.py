@@ -1340,7 +1340,7 @@ def _build_top_point_fragment_candidate(
     values_window: np.ndarray,
     observed_mask_window: np.ndarray,
     existing_span_keys: set[Tuple[int, int]],
-    existing_anchor_points: set[int],
+    existing_anchor_keys: set[Tuple[str, int]],
     evidence_catalog: Dict[str, Any],
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> Optional[Dict[str, Any]]:
@@ -1353,7 +1353,7 @@ def _build_top_point_fragment_candidate(
         return None
     if not (0 <= anchor_idx < int(window_points)):
         return None
-    if anchor_idx in existing_anchor_points:
+    if (tool_name, anchor_idx) in existing_anchor_keys:
         return None
 
     values = np.asarray(values_window, dtype=float).reshape(-1)
@@ -1575,7 +1575,7 @@ def _build_window_body_candidate_from_top_point(
     values_window: np.ndarray,
     observed_mask_window: np.ndarray,
     existing_span_keys: set[Tuple[int, int]],
-    existing_anchor_points: set[int],
+    existing_anchor_keys: set[Tuple[str, int]],
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> Optional[Dict[str, Any]]:
     if not isinstance(top_point_record, dict):
@@ -1589,7 +1589,7 @@ def _build_window_body_candidate_from_top_point(
         return None
     if not (0 <= anchor_idx < int(window_points)):
         return None
-    if anchor_idx in existing_anchor_points:
+    if (tool_name, anchor_idx) in existing_anchor_keys:
         return None
 
     values = np.asarray(values_window, dtype=float).reshape(-1)
@@ -1733,7 +1733,7 @@ def _build_regime_fragment_candidates_from_top_point(
     values_window: np.ndarray,
     observed_mask_window: np.ndarray,
     existing_span_keys: set[Tuple[int, int]],
-    existing_anchor_points: set[int],
+    existing_anchor_keys: set[Tuple[str, int]],
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> List[Dict[str, Any]]:
     if not isinstance(top_point_record, dict):
@@ -1747,7 +1747,7 @@ def _build_regime_fragment_candidates_from_top_point(
         return []
     if not (0 <= anchor_idx < int(window_points)):
         return []
-    if anchor_idx in existing_anchor_points:
+    if (tool_name, anchor_idx) in existing_anchor_keys:
         return []
 
     values = np.asarray(values_window, dtype=float).reshape(-1)
@@ -1858,7 +1858,7 @@ def _build_regime_fragment_candidates_from_top_point(
             )
         )
 
-    preferred_side = "post_change" if abs(post_median - float(values[anchor_idx])) >= abs(pre_median - float(values[anchor_idx])) else "pre_change"
+    preferred_side = "post_change"
     preferred_indices = post_indices if preferred_side == "post_change" else list(reversed(pre_indices_desc))
     body_candidate_points = _collect_regime_side_candidate_points(
         ordered_indices=preferred_indices,
@@ -1935,7 +1935,7 @@ def _build_secondary_review_candidate_pool(
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     candidate_records: List[Dict[str, Any]] = []
     existing_span_keys: set[Tuple[int, int]] = set()
-    existing_anchor_points: set[int] = set()
+    existing_anchor_keys: set[Tuple[str, int]] = set()
 
     raw_decision_by_span = {
         _span_key(item["reported_span"]): item
@@ -2030,7 +2030,7 @@ def _build_secondary_review_candidate_pool(
             type_counters[candidate_type] += 1
             existing_span_keys.add(span_key)
             if anchor_top_point is not None:
-                existing_anchor_points.add(int(anchor_top_point))
+                existing_anchor_keys.add((str(anchor_source_tool or ""), int(anchor_top_point)))
 
     for top_point_record in evidence_catalog.get("top_points", []):
         if not isinstance(top_point_record, dict):
@@ -2040,7 +2040,7 @@ def _build_secondary_review_candidate_pool(
             values_window=values_window,
             observed_mask_window=observed_mask_window,
             existing_span_keys=existing_span_keys,
-            existing_anchor_points=existing_anchor_points,
+            existing_anchor_keys=existing_anchor_keys,
             evidence_catalog=evidence_catalog,
             window_points=window_points,
         )
@@ -2049,7 +2049,9 @@ def _build_secondary_review_candidate_pool(
         candidate_records.append(latent_candidate)
         existing_span_keys.add(_span_key(latent_candidate["candidate_span"]))
         if latent_candidate.get("anchor_top_point") is not None:
-            existing_anchor_points.add(int(latent_candidate["anchor_top_point"]))
+            existing_anchor_keys.add(
+                (str(latent_candidate.get("anchor_source_tool", "") or ""), int(latent_candidate["anchor_top_point"]))
+            )
 
     for top_point_record in evidence_catalog.get("top_points", []):
         body_candidate = _build_window_body_candidate_from_top_point(
@@ -2057,7 +2059,7 @@ def _build_secondary_review_candidate_pool(
             values_window=values_window,
             observed_mask_window=observed_mask_window,
             existing_span_keys=existing_span_keys,
-            existing_anchor_points=existing_anchor_points,
+            existing_anchor_keys=existing_anchor_keys,
             window_points=window_points,
         )
         if body_candidate is not None:
@@ -2070,14 +2072,16 @@ def _build_secondary_review_candidate_pool(
             values_window=values_window,
             observed_mask_window=observed_mask_window,
             existing_span_keys=existing_span_keys,
-            existing_anchor_points=existing_anchor_points,
+            existing_anchor_keys=existing_anchor_keys,
             window_points=window_points,
         )
         for latent_candidate in latent_candidates:
             candidate_records.append(latent_candidate)
             existing_span_keys.add(_span_key(latent_candidate["candidate_span"]))
             if latent_candidate.get("anchor_top_point") is not None:
-                existing_anchor_points.add(int(latent_candidate["anchor_top_point"]))
+                existing_anchor_keys.add(
+                    (str(latent_candidate.get("anchor_source_tool", "") or ""), int(latent_candidate["anchor_top_point"]))
+                )
 
     for event_record in evidence_catalog.get("event_records", []):
         latent_candidate = _build_regime_fragment_candidate(
@@ -2092,7 +2096,9 @@ def _build_secondary_review_candidate_pool(
         candidate_records.append(latent_candidate)
         existing_span_keys.add(_span_key(latent_candidate["candidate_span"]))
         if latent_candidate.get("anchor_top_point") is not None:
-            existing_anchor_points.add(int(latent_candidate["anchor_top_point"]))
+            existing_anchor_keys.add(
+                (str(latent_candidate.get("anchor_source_tool", "") or ""), int(latent_candidate["anchor_top_point"]))
+            )
 
     pool_summary = {
         "candidate_count_total": int(len(candidate_records)),
