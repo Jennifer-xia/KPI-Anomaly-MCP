@@ -1744,6 +1744,8 @@ def _build_window_body_candidate_from_top_point(
             continue
         context_values.append(float(values[idx]))
     if len(context_values) < 4:
+        context_values = values[(~span_mask) & (observed == 1) & np.isfinite(values)].tolist()
+    if len(context_values) < 4:
         return None
 
     body_median = float(np.median(span_values))
@@ -1948,14 +1950,14 @@ def _build_regime_fragment_candidates_from_top_point(
         sustain_threshold=max(1.5 * diff_scale, 0.1 * value_scale, 0.01 * magnitude_scale),
         regime_shift_abs=regime_shift_abs,
     )
-    if len(body_candidate_points) >= 8:
+    if len(body_candidate_points) >= 6:
         body_span = [int(body_candidate_points[0]), int(body_candidate_points[-1])]
         body_span = _clip_span_to_anchor_budget(
             body_span,
             observed,
             anchor_idx=anchor_idx,
-            min_observed=8,
-            max_observed=18,
+            min_observed=6,
+            max_observed=16,
             prefer_post=(preferred_side == "post_change"),
         )
         if body_span is None:
@@ -1964,8 +1966,8 @@ def _build_regime_fragment_candidates_from_top_point(
             body_span,
             observed,
             anchor_idx=anchor_idx,
-            min_observed=8,
-            max_observed=18,
+            min_observed=6,
+            max_observed=16,
             required_ratio=0.7 if preferred_side == "post_change" else 0.55,
         ) or body_span
         normalized_body_spans, _warnings = _normalize_predicted_spans_no_merge(
@@ -1977,7 +1979,7 @@ def _build_regime_fragment_candidates_from_top_point(
             body_key = _span_key(body_span)
             if body_key not in existing_span_keys:
                 observed_support_count = _count_observed_points_between(observed, body_span[0], body_span[1])
-                if 8 <= observed_support_count <= 24:
+                if 6 <= observed_support_count <= 20:
                     out.append(
                         _make_candidate_record(
                             candidate_id=f"latent_regime_{tool_name}_tp_{anchor_idx}_event_segment",
@@ -2620,14 +2622,20 @@ def _is_alignment_recovered_by_review(
         return False
     if not isinstance(secondary_review_execution_meta, dict):
         return False
-    if not bool(secondary_review_execution_meta.get("applied", False)):
-        return False
 
     normalized_spans, _ = _normalize_predicted_spans_no_merge(review_adjusted_spans, window_points=window_points)
     normalized_decisions, _ = _normalize_span_decisions(review_adjusted_span_decisions, window_points=window_points)
 
     if not normalized_spans and not normalized_decisions:
-        return True
+        recommendation = str(secondary_review_execution_meta.get("recommendation", "") or "").strip()
+        if recommendation in {"override_to_empty", "keep_final_result", "reference_unavailable", ""}:
+            return True
+        if bool(secondary_review_execution_meta.get("applied", False)):
+            return True
+        return False
+
+    if not bool(secondary_review_execution_meta.get("applied", False)):
+        return False
 
     span_keys = {_span_key(span) for span in normalized_spans}
     decision_keys = {

@@ -364,6 +364,7 @@ def _candidate_review_against_reference(
     anchor_top_point = candidate_record.get("anchor_top_point")
     observed_support_count = int(candidate_record.get("observed_support_count") or 0)
     candidate_span_width = int(max(1, right - left + 1))
+    edge_distance = int(min(left, max(int(current_values.shape[0]) - 1 - right, 0)))
     supporting_tool_count = len(
         [
             tool_name
@@ -473,9 +474,19 @@ def _candidate_review_against_reference(
 
     if (
         candidate_type == "top_point_fragment_candidate"
-        and candidate_pool_summary.get("candidate_count_total", 0) <= 1
         and review_vote == "uncertain"
-        and peak_deviation >= 2.25
+        and (
+            (
+                candidate_pool_summary.get("candidate_count_total", 0) <= 1
+                and peak_deviation >= 2.25
+            )
+            or (
+                candidate_span_width <= 4
+                and peak_deviation >= 6.0
+                and local_prominence >= 10.0
+                and candidate_vs_outside_shift >= 3.0
+            )
+        )
     ):
         review_vote = "support"
         reason = "Latent top-point fragment candidate remains unusually deviant relative to the fixed reference window."
@@ -487,6 +498,34 @@ def _candidate_review_against_reference(
                 "Raw-verdict-only candidate is deviant but not strong enough for secondary restoration without "
                 "additional structural support."
             )
+
+    if candidate_type == "suppressed_formal_span" and review_vote == "support":
+        if not (
+            peak_deviation >= 3.25
+            and candidate_vs_outside_shift >= 2.0
+            and local_prominence >= 7.5
+            and candidate_span_width <= 10
+            and not (edge_distance <= 1 and candidate_span_width > 6)
+        ):
+            review_vote = "uncertain"
+            reason = (
+                "Suppressed formal span remains too weak or too edge-heavy for confident restoration against the "
+                "reference window."
+            )
+
+    if (
+        candidate_type == "suppressed_formal_span"
+        and review_vote == "uncertain"
+        and peak_deviation >= 4.0
+        and candidate_vs_outside_shift >= 2.4
+        and local_prominence >= 8.5
+        and candidate_span_width <= 8
+        and edge_distance >= 1
+    ):
+        review_vote = "support"
+        reason = (
+            "Suppressed formal span remains compact, locally rare, and strong enough to justify restoration."
+        )
 
     if candidate_type == "regime_fragment_candidate" and review_vote == "support":
         if regime_side == "event_segment":
@@ -791,18 +830,34 @@ def _recommend_from_reviews(
         )
 
     def _meets_pure_latent_restore_bar(item: CandidateReview) -> bool:
-        if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
+        candidate_type = str(item.get("candidate_type", "") or "")
+        if candidate_type == "top_point_fragment_candidate":
+            return bool(
+                int(item.get("candidate_span_width") or 0) <= 4
+                and _safe_float(item.get("peak_deviation_vs_reference")) >= 6.0
+                and _safe_float(item.get("local_prominence")) >= 10.0
+                and _safe_float(item.get("candidate_vs_outside_shift")) >= 3.0
+            )
+        if candidate_type == "suppressed_formal_span":
+            return bool(
+                int(item.get("candidate_span_width") or 0) <= 8
+                and _safe_float(item.get("peak_deviation_vs_reference")) >= 4.0
+                and _safe_float(item.get("local_prominence")) >= 8.5
+                and _safe_float(item.get("candidate_vs_outside_shift")) >= 2.4
+            )
+        if candidate_type != "regime_fragment_candidate":
             return False
         if str(item.get("regime_side", "") or "") not in {"post_change", "event_segment"}:
             return False
         return bool(
-            _safe_float(item.get("candidate_vs_outside_shift")) >= 2.0
-            and _safe_float(item.get("event_body_score")) >= 2.1
-            and _safe_float(item.get("local_prominence")) >= 6.0
-            and _safe_float(item.get("post_anchor_ratio")) >= 0.6
+            _safe_float(item.get("candidate_vs_outside_shift")) >= 1.7
+            and _safe_float(item.get("event_body_score")) >= 1.7
+            and _safe_float(item.get("local_prominence")) >= 5.0
+            and _safe_float(item.get("post_anchor_ratio")) >= 0.58
             and (
-                _safe_float(item.get("window_level_shift_vs_reference")) >= 2.0
-                or _safe_float(item.get("peak_deviation_vs_reference")) >= 2.5
+                _safe_float(item.get("window_level_shift_vs_reference")) >= 1.2
+                or _safe_float(item.get("peak_deviation_vs_reference")) >= 2.0
+                or _safe_float(item.get("event_body_score")) >= 2.0
             )
         )
 
@@ -828,9 +883,9 @@ def _recommend_from_reviews(
 
     def _restore_priority(item: CandidateReview) -> Tuple[Any, ...]:
         type_order = {
-            "regime_fragment_candidate": 0,
-            "suppressed_formal_span": 1,
-            "top_point_fragment_candidate": 2,
+            "top_point_fragment_candidate": 0,
+            "regime_fragment_candidate": 1,
+            "suppressed_formal_span": 2,
             "raw_verdict_span": 3,
         }
         observed_support_count = int(item.get("observed_support_count") or 0)
@@ -892,6 +947,26 @@ def _recommend_from_reviews(
         if not final_reviews:
             return True
         if not all(_is_weak_final_event_candidate(item) for item in final_reviews):
+            return False
+        candidate_span = best_supported.get("candidate_span") or []
+        if not (isinstance(candidate_span, list) and len(candidate_span) >= 2):
+            return False
+        candidate_left, candidate_right = int(candidate_span[0]), int(candidate_span[1])
+        same_event_neighborhood = False
+        for item in final_reviews:
+            final_span = item.get("candidate_span") or []
+            if not (isinstance(final_span, list) and len(final_span) >= 2):
+                continue
+            final_left, final_right = int(final_span[0]), int(final_span[1])
+            overlap = not (candidate_right < final_left or candidate_left > final_right)
+            if overlap:
+                same_event_neighborhood = True
+                break
+            gap = min(abs(candidate_left - final_right), abs(final_left - candidate_right))
+            if gap <= 4:
+                same_event_neighborhood = True
+                break
+        if not same_event_neighborhood:
             return False
         best_shift = _safe_float(best_supported.get("window_level_shift_vs_reference"))
         best_peak = _safe_float(best_supported.get("peak_deviation_vs_reference"))
