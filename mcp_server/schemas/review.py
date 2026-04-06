@@ -118,6 +118,8 @@ class CandidateReview(TypedDict, total=False):
     candidate_span_width: Optional[int]
     supporting_tool_count: Optional[int]
     regime_side: Optional[RegimeSide]
+    post_anchor_ratio: Optional[float]
+    event_body_score: Optional[float]
     peak_deviation_vs_reference: Optional[float]
     window_level_shift_vs_reference: Optional[float]
     candidate_vs_outside_shift: Optional[float]

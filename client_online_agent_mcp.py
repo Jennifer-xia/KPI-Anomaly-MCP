@@ -1063,6 +1063,46 @@ def _clip_span_to_anchor_budget(
     return clipped_span
 
 
+def _post_anchor_ratio_within_span(
+    observed_mask_dense: np.ndarray,
+    span: List[int],
+    *,
+    anchor_idx: int,
+) -> float:
+    observed_indices = _observed_indices_within_span(observed_mask_dense, int(span[0]), int(span[1]))
+    if not observed_indices:
+        return 0.0
+    post_count = sum(1 for idx in observed_indices if int(idx) >= int(anchor_idx))
+    return float(post_count / max(len(observed_indices), 1))
+
+
+def _ensure_post_anchor_majority(
+    span: List[int],
+    observed_mask_dense: np.ndarray,
+    *,
+    anchor_idx: int,
+    min_observed: int,
+    max_observed: int,
+    required_ratio: float = 0.6,
+) -> Optional[List[int]]:
+    observed_indices = _observed_indices_within_span(observed_mask_dense, int(span[0]), int(span[1]))
+    if len(observed_indices) < int(min_observed):
+        return None
+    ratio = _post_anchor_ratio_within_span(observed_mask_dense, span, anchor_idx=anchor_idx)
+    if ratio >= float(required_ratio):
+        return [int(span[0]), int(span[1])]
+
+    post_indices = [idx for idx in observed_indices if int(idx) >= int(anchor_idx)]
+    if len(post_indices) < int(min_observed):
+        return [int(span[0]), int(span[1])]
+
+    clipped_post = post_indices[: int(max_observed)]
+    tightened_span = [int(clipped_post[0]), int(clipped_post[-1])]
+    if _count_observed_points_between(observed_mask_dense, tightened_span[0], tightened_span[1]) < int(min_observed):
+        return None
+    return tightened_span
+
+
 def _estimate_observed_diff_scale(values_dense: np.ndarray, observed_mask_dense: np.ndarray) -> float:
     values = np.asarray(values_dense, dtype=float).reshape(-1)
     observed = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1) == 1
@@ -1495,13 +1535,21 @@ def _build_regime_fragment_candidate(
             observed_mask_window,
             anchor_idx=event_anchor_idx,
             min_observed=8,
-            max_observed=18,
+            max_observed=20,
             prefer_post=True,
         )
         if clipped_span is None:
             return None
         span = clipped_span
-        observed_support_count = _count_observed_points_between(observed_mask_window, span[0], span[1])
+    span = _ensure_post_anchor_majority(
+        span,
+        observed_mask_window,
+        anchor_idx=event_anchor_idx,
+        min_observed=6,
+        max_observed=20,
+        required_ratio=0.55,
+    ) or span
+    observed_support_count = _count_observed_points_between(observed_mask_window, span[0], span[1])
     if observed_support_count < 4 or observed_support_count > 24:
         return None
     span_key = _span_key(span)
@@ -1534,7 +1582,7 @@ def _build_regime_fragment_candidate(
     context_median = float(np.median(np.asarray(context_values, dtype=float)))
     regime_shift = abs(span_median - context_median)
     scale_floor = max(abs(span_median), abs(context_median), value_scale, 1e-3)
-    if regime_shift < max(3.0 * diff_scale, 0.3 * value_scale, 0.03 * scale_floor):
+    if regime_shift < max(2.2 * diff_scale, 0.18 * value_scale, 0.015 * scale_floor):
         return None
 
     event_score = event_record.get("score")
@@ -1599,8 +1647,8 @@ def _build_window_body_candidate_from_top_point(
 
     diff_scale = _estimate_observed_diff_scale_soft(values, observed)
     value_scale = _estimate_observed_level_scale_soft(values, observed)
-    body_shift_threshold = max(1.5 * diff_scale, 0.12 * value_scale, 0.01 * max(abs(float(values[anchor_idx])), value_scale, 1e-3))
-    local_body_threshold = max(1.1 * diff_scale, 0.08 * value_scale, 1e-3)
+    body_shift_threshold = max(1.2 * diff_scale, 0.09 * value_scale, 0.008 * max(abs(float(values[anchor_idx])), value_scale, 1e-3))
+    local_body_threshold = max(0.9 * diff_scale, 0.06 * value_scale, 1e-3)
 
     body_mask = np.zeros_like(observed, dtype=np.int32)
     left_probe = max(0, anchor_idx - 48)
@@ -1638,6 +1686,14 @@ def _build_window_body_candidate_from_top_point(
     )
     if body_span is None:
         return None
+    body_span = _ensure_post_anchor_majority(
+        body_span,
+        observed,
+        anchor_idx=anchor_idx,
+        min_observed=6,
+        max_observed=18,
+        required_ratio=0.6,
+    ) or body_span
     normalized_spans, _warnings = _normalize_predicted_spans_no_merge([body_span], window_points=window_points)
     if len(normalized_spans) != 1:
         return None
@@ -1758,18 +1814,18 @@ def _build_regime_fragment_candidates_from_top_point(
     diff_scale = _estimate_observed_diff_scale_soft(values, observed)
     value_scale = _estimate_observed_level_scale_soft(values, observed)
     magnitude_scale = max(abs(float(values[anchor_idx])), value_scale, 1e-3)
-    shift_threshold = max(3.0 * diff_scale, 0.25 * value_scale, 0.025 * magnitude_scale)
-    sustain_threshold = max(2.0 * diff_scale, 0.15 * value_scale, 0.015 * magnitude_scale)
+    shift_threshold = max(2.25 * diff_scale, 0.18 * value_scale, 0.018 * magnitude_scale)
+    sustain_threshold = max(1.5 * diff_scale, 0.10 * value_scale, 0.01 * magnitude_scale)
 
     pre_indices_desc: List[int] = []
     probe_idx = anchor_idx - 1
-    while probe_idx >= 0 and len(pre_indices_desc) < 12:
+    while probe_idx >= 0 and len(pre_indices_desc) < 16:
         if int(observed[probe_idx]) == 1 and np.isfinite(values[probe_idx]):
             pre_indices_desc.append(int(probe_idx))
         probe_idx -= 1
     post_indices: List[int] = []
     probe_idx = anchor_idx
-    while probe_idx < int(values.shape[0]) and len(post_indices) < 12:
+    while probe_idx < int(values.shape[0]) and len(post_indices) < 16:
         if int(observed[probe_idx]) == 1 and np.isfinite(values[probe_idx]):
             post_indices.append(int(probe_idx))
         probe_idx += 1
@@ -1880,6 +1936,14 @@ def _build_regime_fragment_candidates_from_top_point(
         )
         if body_span is None:
             return out
+        body_span = _ensure_post_anchor_majority(
+            body_span,
+            observed,
+            anchor_idx=anchor_idx,
+            min_observed=8,
+            max_observed=18,
+            required_ratio=0.6 if preferred_side == "post_change" else 0.5,
+        ) or body_span
         normalized_body_spans, _warnings = _normalize_predicted_spans_no_merge(
             [body_span],
             window_points=window_points,

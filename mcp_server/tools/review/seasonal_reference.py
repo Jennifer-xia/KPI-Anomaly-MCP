@@ -361,6 +361,7 @@ def _candidate_review_against_reference(
     reference_observed = np.asarray(reference_observed_mask, dtype=np.int32).reshape(-1) == 1
     candidate_basis_type = str(candidate_record.get("basis_type", "") or "")
     anchor_source_tool = str(candidate_record.get("anchor_source_tool", "") or "")
+    anchor_top_point = candidate_record.get("anchor_top_point")
     observed_support_count = int(candidate_record.get("observed_support_count") or 0)
     candidate_span_width = int(max(1, right - left + 1))
     supporting_tool_count = len(
@@ -409,6 +410,20 @@ def _candidate_review_against_reference(
     candidate_vs_outside_shift = float(
         abs(candidate_median - outside_median) / max(current_window_diff_scale, 1.0)
     )
+    span_observed_indices = np.flatnonzero(span_mask & current_observed & np.isfinite(current_values))
+    if anchor_top_point is None or span_observed_indices.size == 0:
+        post_anchor_ratio = 1.0 if str(candidate_record.get("regime_side", "") or "") == "post_change" else 0.5
+    else:
+        try:
+            anchor_top_point = int(anchor_top_point)
+        except Exception:
+            anchor_top_point = None
+        if anchor_top_point is None:
+            post_anchor_ratio = 0.5
+        else:
+            post_anchor_ratio = float(
+                np.sum(span_observed_indices >= int(anchor_top_point)) / max(int(span_observed_indices.size), 1)
+            )
 
     if overlap_current.size > 0:
         peak_deviation = float(np.max(np.abs(overlap_current - overlap_reference)) / robust_scale)
@@ -432,6 +447,12 @@ def _candidate_review_against_reference(
         candidate_type == "regime_fragment_candidate"
         and regime_side in {"event_segment", "post_change"}
         and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
+    )
+    event_body_score = float(
+        0.45 * min(candidate_vs_outside_shift, 3.0)
+        + 0.25 * min(local_prominence / 4.0, 3.0)
+        + 0.20 * min(window_level_shift / 1.5, 3.0)
+        + 0.10 * min(max(post_anchor_ratio, 0.0), 1.0) * 3.0
     )
     high_volatility_guard_applied = False
     if not usable_for_override:
@@ -464,12 +485,13 @@ def _candidate_review_against_reference(
     if candidate_type == "regime_fragment_candidate" and review_vote == "support":
         if regime_side == "event_segment":
             if not (
-                peak_deviation >= 1.6
-                and observed_support_count >= 8
-                and local_prominence >= 5.5
-                and candidate_vs_outside_shift >= 1.4
-                and (window_level_shift >= 1.1 or peak_deviation >= 3.0)
-                and candidate_span_width <= 24
+                peak_deviation >= 1.1
+                and observed_support_count >= 6
+                and local_prominence >= 3.8
+                and candidate_vs_outside_shift >= 0.7
+                and (window_level_shift >= 0.6 or peak_deviation >= 1.4 or event_body_score >= 1.35)
+                and candidate_span_width <= 20
+                and post_anchor_ratio >= 0.5
             ):
                 review_vote = "uncertain"
                 reason = (
@@ -478,12 +500,13 @@ def _candidate_review_against_reference(
                 )
         elif regime_side == "post_change":
             if not (
-                peak_deviation >= 1.5
-                and observed_support_count >= 6
-                and local_prominence >= 5.0
-                and candidate_vs_outside_shift >= 1.25
-                and (window_level_shift >= 1.0 or peak_deviation >= 2.0)
-                and candidate_span_width <= 20
+                peak_deviation >= 1.0
+                and observed_support_count >= 5
+                and local_prominence >= 3.4
+                and candidate_vs_outside_shift >= 0.65
+                and (window_level_shift >= 0.5 or peak_deviation >= 1.25 or event_body_score >= 1.2)
+                and candidate_span_width <= 18
+                and post_anchor_ratio >= 0.55
             ):
                 review_vote = "uncertain"
                 reason = (
@@ -498,12 +521,13 @@ def _candidate_review_against_reference(
         and regime_side == "event_segment"
         and review_vote == "uncertain"
         and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
-        and observed_support_count >= 8
-        and local_prominence >= 6.0
-        and peak_deviation >= 1.5
-        and candidate_vs_outside_shift >= 1.3
-        and (window_level_shift >= 1.0 or peak_deviation >= 2.75)
+        and observed_support_count >= 6
+        and local_prominence >= 3.8
+        and peak_deviation >= 1.0
+        and candidate_vs_outside_shift >= 0.75
+        and (window_level_shift >= 0.5 or peak_deviation >= 1.25 or event_body_score >= 1.3)
         and candidate_span_width <= 20
+        and post_anchor_ratio >= 0.5
     ):
         review_vote = "support"
         reason = (
@@ -515,12 +539,13 @@ def _candidate_review_against_reference(
         and regime_side == "post_change"
         and review_vote == "uncertain"
         and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
-        and observed_support_count >= 6
-        and local_prominence >= 5.0
-        and peak_deviation >= 1.3
-        and candidate_vs_outside_shift >= 1.2
-        and (window_level_shift >= 1.0 or peak_deviation >= 2.1)
+        and observed_support_count >= 5
+        and local_prominence >= 3.4
+        and peak_deviation >= 0.95
+        and candidate_vs_outside_shift >= 0.65
+        and (window_level_shift >= 0.45 or peak_deviation >= 1.15 or event_body_score >= 1.15)
         and candidate_span_width <= 18
+        and post_anchor_ratio >= 0.55
     ):
         review_vote = "support"
         reason = (
@@ -530,12 +555,13 @@ def _candidate_review_against_reference(
     if (
         event_body_like
         and review_vote == "uncertain"
-        and observed_support_count >= 10
-        and local_prominence >= 6.5
-        and peak_deviation >= 1.6
-        and candidate_vs_outside_shift >= 1.35
-        and window_level_shift >= 1.0
-        and candidate_span_width <= 18
+        and observed_support_count >= 6
+        and local_prominence >= 3.8
+        and peak_deviation >= 1.0
+        and candidate_vs_outside_shift >= 0.7
+        and (window_level_shift >= 0.5 or event_body_score >= 1.25)
+        and candidate_span_width <= 20
+        and post_anchor_ratio >= 0.5
     ):
         review_vote = "support"
         reason = (
@@ -583,6 +609,8 @@ def _candidate_review_against_reference(
         "candidate_span_width": int(candidate_span_width),
         "supporting_tool_count": int(supporting_tool_count),
         "regime_side": regime_side,
+        "post_anchor_ratio": float(post_anchor_ratio),
+        "event_body_score": float(event_body_score),
         "peak_deviation_vs_reference": peak_deviation,
         "window_level_shift_vs_reference": window_level_shift,
         "candidate_vs_outside_shift": float(candidate_vs_outside_shift),
@@ -731,8 +759,13 @@ def _recommend_from_reviews(
             return 3
         observed_support_count = int(item.get("observed_support_count") or 0)
         candidate_vs_outside_shift = _safe_float(item.get("candidate_vs_outside_shift"))
+        post_anchor_ratio = _safe_float(item.get("post_anchor_ratio"))
+        event_body_score = _safe_float(item.get("event_body_score"))
+        candidate_span_width = int(item.get("candidate_span_width") or max(observed_support_count, 1))
         if str(item.get("regime_side", "") or "") == "event_segment" and (
-            observed_support_count > 18 or candidate_vs_outside_shift < 1.5
+            candidate_span_width > 20
+            or post_anchor_ratio < 0.5
+            or (candidate_vs_outside_shift < 0.65 and event_body_score < 1.15)
         ):
             return 1
         return {
@@ -750,13 +783,18 @@ def _recommend_from_reviews(
         }
         observed_support_count = int(item.get("observed_support_count") or 0)
         candidate_vs_outside_shift = _safe_float(item.get("candidate_vs_outside_shift"))
-        compactness_rank = observed_support_count
+        event_body_score = _safe_float(item.get("event_body_score"))
+        post_anchor_ratio = _safe_float(item.get("post_anchor_ratio"))
+        candidate_span_width = int(item.get("candidate_span_width") or max(observed_support_count, 1))
+        compactness_rank = candidate_span_width
         if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
             compactness_rank = -observed_support_count
         return (
             type_order.get(str(item.get("candidate_type", "") or ""), 99),
             _regime_side_rank(item),
             -_vote_rank(item),
+            -event_body_score,
+            -post_anchor_ratio,
             -candidate_vs_outside_shift,
             compactness_rank,
             -_safe_float(item.get("window_level_shift_vs_reference")),
