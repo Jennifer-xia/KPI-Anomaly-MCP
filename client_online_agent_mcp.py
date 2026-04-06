@@ -836,6 +836,28 @@ def _extract_reported_spans_from_decisions(
     return out
 
 
+def _strip_client_owned_tool_arguments(args: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    sanitized_args = copy.deepcopy(args if isinstance(args, dict) else {})
+    removed_fields: List[str] = []
+    for field in [
+        "X",
+        "values",
+        "timestamps_ms",
+        "target_timestamps_ms",
+        "kpi_id",
+        "current_csv_path",
+        "window_idx",
+        "current_values",
+        "observed_mask",
+        "candidate_records",
+        "pool_summary",
+    ]:
+        if field in sanitized_args:
+            removed_fields.append(field)
+            sanitized_args.pop(field, None)
+    return sanitized_args, removed_fields
+
+
 def _resolve_candidate_layer_spans(
     spans: Any,
     span_decisions: Any,
@@ -1574,6 +1596,8 @@ def _build_regime_fragment_candidate(
             continue
         context_values.append(float(values[idx]))
     if len(context_values) < 3:
+        context_values = values[(~span_mask) & (observed == 1) & np.isfinite(values)].tolist()
+    if len(context_values) < 3:
         return None
 
     diff_scale = _estimate_observed_diff_scale_soft(values, observed)
@@ -1582,7 +1606,7 @@ def _build_regime_fragment_candidate(
     context_median = float(np.median(np.asarray(context_values, dtype=float)))
     regime_shift = abs(span_median - context_median)
     scale_floor = max(abs(span_median), abs(context_median), value_scale, 1e-3)
-    if regime_shift < max(2.2 * diff_scale, 0.18 * value_scale, 0.015 * scale_floor):
+    if regime_shift < max(1.8 * diff_scale, 0.14 * value_scale, 0.01 * scale_floor):
         return None
 
     event_score = event_record.get("score")
@@ -1647,8 +1671,8 @@ def _build_window_body_candidate_from_top_point(
 
     diff_scale = _estimate_observed_diff_scale_soft(values, observed)
     value_scale = _estimate_observed_level_scale_soft(values, observed)
-    body_shift_threshold = max(1.2 * diff_scale, 0.09 * value_scale, 0.008 * max(abs(float(values[anchor_idx])), value_scale, 1e-3))
-    local_body_threshold = max(0.9 * diff_scale, 0.06 * value_scale, 1e-3)
+    body_shift_threshold = max(1.0 * diff_scale, 0.075 * value_scale, 0.006 * max(abs(float(values[anchor_idx])), value_scale, 1e-3))
+    local_body_threshold = max(0.75 * diff_scale, 0.05 * value_scale, 1e-3)
 
     body_mask = np.zeros_like(observed, dtype=np.int32)
     left_probe = max(0, anchor_idx - 48)
@@ -1814,8 +1838,8 @@ def _build_regime_fragment_candidates_from_top_point(
     diff_scale = _estimate_observed_diff_scale_soft(values, observed)
     value_scale = _estimate_observed_level_scale_soft(values, observed)
     magnitude_scale = max(abs(float(values[anchor_idx])), value_scale, 1e-3)
-    shift_threshold = max(2.25 * diff_scale, 0.18 * value_scale, 0.018 * magnitude_scale)
-    sustain_threshold = max(1.5 * diff_scale, 0.10 * value_scale, 0.01 * magnitude_scale)
+    shift_threshold = max(1.9 * diff_scale, 0.14 * value_scale, 0.014 * magnitude_scale)
+    sustain_threshold = max(1.25 * diff_scale, 0.08 * value_scale, 0.008 * magnitude_scale)
 
     pre_indices_desc: List[int] = []
     probe_idx = anchor_idx - 1
@@ -4087,46 +4111,17 @@ class QwenMCPAgentRunner:
                     ok = True
                     error = None
                 else:
-                    client_owned_fields = [
-                        k
-                        for k in [
-                            "X",
-                            "values",
-                            "timestamps_ms",
-                            "target_timestamps_ms",
-                            "kpi_id",
-                            "current_csv_path",
-                            "window_idx",
-                            "current_values",
-                            "observed_mask",
-                            "candidate_records",
-                            "pool_summary",
-                        ]
-                        if k in args
-                    ]
+                    args, client_owned_fields = _strip_client_owned_tool_arguments(args)
                     if client_owned_fields:
                         manual_data_override_attempts += 1
-                        protocol_violation_count += 1
-                        protocol_violation_reason = (
+                        protocol_warning_reason = (
                             f"LLM attempted to override client-owned fields {client_owned_fields} "
-                            f"while calling tool '{func_name}'."
+                            f"while calling tool '{func_name}', and those fields were ignored by the client."
                         )
                         turn_trace["client_ignored_owned_fields"] = client_owned_fields
                         turn_trace["tool_arguments"] = _summarize_tool_arguments_for_trace(copy.deepcopy(args))
-                        turn_trace["tool_result"] = {"protocol_violation": protocol_violation_reason}
-                        turn_trace["error"] = protocol_violation_reason
-                        run_log_trace.append(turn_trace)
-                        print(f"   [Agent] Protocol violation intercepted: {protocol_violation_reason}")
-                        final_verdict = _make_empty_final_verdict(
-                            (
-                                "Window attempt aborted because the LLM tried to override client-owned data arrays or timestamps. "
-                                "This attempt is excluded and should be retried from a fresh state."
-                            ),
-                            ["protocol_violation_client_owned_fields"],
-                            extra_fields={"protocol_violation": protocol_violation_reason},
-                        )
-                        incomplete_verdict_reason = None
-                        break
+                        turn_trace["tool_result_warning"] = protocol_warning_reason
+                        print(f"   [Agent] Client-owned tool arguments ignored: {client_owned_fields}")
                     turn_trace["client_ignored_owned_fields"] = client_owned_fields
 
                     if func_name == "extract_features_basic":

@@ -525,19 +525,20 @@ def _candidate_review_against_reference(
     if (
         candidate_type == "regime_fragment_candidate"
         and regime_side == "pre_change"
-        and latent_only_window
         and review_vote == "support"
     ):
-        if not (
-            peak_deviation >= 9.0
-            and window_level_shift >= 4.0
-            and candidate_vs_outside_shift >= 4.0
-            and local_prominence >= 10.0
-        ):
+        pre_change_support_ok = (
+            (not latent_only_window)
+            and peak_deviation >= 8.0
+            and window_level_shift >= 3.0
+            and candidate_vs_outside_shift >= 2.5
+            and local_prominence >= 8.0
+        )
+        if not pre_change_support_ok:
             review_vote = "uncertain"
             reason = (
-                "Pure-latent pre-change fragment is too easy to confuse with background-side regime variation, so "
-                "secondary review will not restore it without exceptionally strong evidence."
+                "Pre-change regime fragments are background-side candidates and require exceptionally strong corroboration "
+                "before secondary review will restore them."
             )
     if (
         candidate_type == "regime_fragment_candidate"
