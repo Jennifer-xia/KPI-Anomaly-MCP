@@ -362,6 +362,7 @@ def _candidate_review_against_reference(
     candidate_basis_type = str(candidate_record.get("basis_type", "") or "")
     anchor_source_tool = str(candidate_record.get("anchor_source_tool", "") or "")
     observed_support_count = int(candidate_record.get("observed_support_count") or 0)
+    candidate_span_width = int(max(1, right - left + 1))
     supporting_tool_count = len(
         [
             tool_name
@@ -453,9 +454,11 @@ def _candidate_review_against_reference(
     if candidate_type == "regime_fragment_candidate" and review_vote == "support":
         if regime_side == "event_segment":
             if not (
-                peak_deviation >= 1.35
+                peak_deviation >= 1.6
                 and observed_support_count >= 8
-                and (window_level_shift >= 0.9 or local_prominence >= 4.0)
+                and local_prominence >= 5.5
+                and (window_level_shift >= 1.1 or peak_deviation >= 3.0)
+                and candidate_span_width <= 24
             ):
                 review_vote = "uncertain"
                 reason = (
@@ -464,9 +467,11 @@ def _candidate_review_against_reference(
                 )
         elif regime_side == "post_change":
             if not (
-                peak_deviation >= 1.6
+                peak_deviation >= 1.5
                 and observed_support_count >= 6
-                and (window_level_shift >= 1.1 or local_prominence >= 4.5)
+                and local_prominence >= 5.0
+                and (window_level_shift >= 1.0 or peak_deviation >= 2.0)
+                and candidate_span_width <= 20
             ):
                 review_vote = "uncertain"
                 reason = (
@@ -482,9 +487,10 @@ def _candidate_review_against_reference(
         and review_vote == "uncertain"
         and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
         and observed_support_count >= 8
-        and local_prominence >= 3.5
-        and peak_deviation >= 1.15
-        and (window_level_shift >= 0.85 or peak_deviation >= 2.25)
+        and local_prominence >= 6.0
+        and peak_deviation >= 1.5
+        and (window_level_shift >= 1.0 or peak_deviation >= 2.75)
+        and candidate_span_width <= 20
     ):
         review_vote = "support"
         reason = (
@@ -497,9 +503,10 @@ def _candidate_review_against_reference(
         and review_vote == "uncertain"
         and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
         and observed_support_count >= 6
-        and local_prominence >= 4.0
+        and local_prominence >= 5.0
         and peak_deviation >= 1.3
         and (window_level_shift >= 1.0 or peak_deviation >= 2.1)
+        and candidate_span_width <= 18
     ):
         review_vote = "support"
         reason = (
@@ -510,9 +517,10 @@ def _candidate_review_against_reference(
         event_body_like
         and review_vote == "uncertain"
         and observed_support_count >= 10
-        and local_prominence >= 4.5
-        and peak_deviation >= 1.2
-        and window_level_shift >= 0.6
+        and local_prominence >= 6.5
+        and peak_deviation >= 1.6
+        and window_level_shift >= 1.0
+        and candidate_span_width <= 18
     ):
         review_vote = "support"
         reason = (
@@ -557,6 +565,7 @@ def _candidate_review_against_reference(
         "basis_type": candidate_basis_type or None,
         "anchor_source_tool": anchor_source_tool or None,
         "observed_support_count": int(observed_support_count),
+        "candidate_span_width": int(candidate_span_width),
         "supporting_tool_count": int(supporting_tool_count),
         "regime_side": regime_side,
         "peak_deviation_vs_reference": peak_deviation,
@@ -704,9 +713,12 @@ def _recommend_from_reviews(
     def _regime_side_rank(item: CandidateReview) -> int:
         if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
             return 3
+        observed_support_count = int(item.get("observed_support_count") or 0)
+        if str(item.get("regime_side", "") or "") == "event_segment" and observed_support_count > 20:
+            return 1
         return {
+            "post_change": 0,
             "event_segment": 0,
-            "post_change": 1,
             "pre_change": 2,
         }.get(str(item.get("regime_side", "") or ""), 3)
 
@@ -717,14 +729,18 @@ def _recommend_from_reviews(
             "top_point_fragment_candidate": 2,
             "raw_verdict_span": 3,
         }
+        observed_support_count = int(item.get("observed_support_count") or 0)
+        compactness_rank = observed_support_count
+        if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
+            compactness_rank = -observed_support_count
         return (
             type_order.get(str(item.get("candidate_type", "") or ""), 99),
             _regime_side_rank(item),
             -_vote_rank(item),
+            compactness_rank,
             -_safe_float(item.get("window_level_shift_vs_reference")),
             -_safe_float(item.get("peak_deviation_vs_reference")),
             -_safe_float(item.get("local_prominence")),
-            -int(item.get("observed_support_count") or 0),
         )
 
     def _is_weak_final_event_candidate(item: CandidateReview) -> bool:

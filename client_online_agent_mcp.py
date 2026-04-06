@@ -1001,6 +1001,68 @@ def _next_observed_index(observed_mask_dense: np.ndarray, start_idx: int) -> Opt
     return None
 
 
+def _observed_indices_within_span(
+    observed_mask_dense: np.ndarray,
+    left: int,
+    right: int,
+) -> List[int]:
+    arr = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1)
+    left = max(0, int(left))
+    right = min(int(arr.shape[0]) - 1, int(right))
+    if left > right:
+        return []
+    return [idx for idx in range(left, right + 1) if int(arr[idx]) == 1]
+
+
+def _clip_span_to_anchor_budget(
+    span: List[int],
+    observed_mask_dense: np.ndarray,
+    *,
+    anchor_idx: int,
+    min_observed: int,
+    max_observed: int,
+    prefer_post: bool = False,
+) -> Optional[List[int]]:
+    observed_indices = _observed_indices_within_span(observed_mask_dense, int(span[0]), int(span[1]))
+    if len(observed_indices) < int(min_observed):
+        return None
+    if len(observed_indices) <= int(max_observed):
+        return [int(span[0]), int(span[1])]
+
+    anchor_idx = int(anchor_idx)
+    if prefer_post:
+        anchor_pos = next((idx for idx, value in enumerate(observed_indices) if int(value) >= anchor_idx), None)
+        if anchor_pos is None:
+            anchor_pos = min(range(len(observed_indices)), key=lambda idx: abs(int(observed_indices[idx]) - anchor_idx))
+        left_budget = max(2, int(max_observed) // 3)
+        right_budget = max(1, int(max_observed) - left_budget - 1)
+    else:
+        anchor_pos = min(range(len(observed_indices)), key=lambda idx: abs(int(observed_indices[idx]) - anchor_idx))
+        left_budget = int(max_observed) // 2
+        right_budget = max(1, int(max_observed) - left_budget - 1)
+
+    start_pos = max(0, int(anchor_pos) - int(left_budget))
+    end_pos = min(len(observed_indices) - 1, int(anchor_pos) + int(right_budget))
+
+    while (end_pos - start_pos + 1) < int(min_observed):
+        expanded = False
+        if end_pos < len(observed_indices) - 1:
+            end_pos += 1
+            expanded = True
+        if (end_pos - start_pos + 1) >= int(min_observed):
+            break
+        if start_pos > 0:
+            start_pos -= 1
+            expanded = True
+        if not expanded:
+            break
+
+    clipped_span = [int(observed_indices[start_pos]), int(observed_indices[end_pos])]
+    if _count_observed_points_between(observed_mask_dense, clipped_span[0], clipped_span[1]) < int(min_observed):
+        return None
+    return clipped_span
+
+
 def _estimate_observed_diff_scale(values_dense: np.ndarray, observed_mask_dense: np.ndarray) -> float:
     values = np.asarray(values_dense, dtype=float).reshape(-1)
     observed = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1) == 1
@@ -1416,12 +1478,34 @@ def _build_regime_fragment_candidate(
     if len(normalized_spans) != 1:
         return None
     span = normalized_spans[0]
-    span_key = _span_key(span)
-    if span_key in existing_span_keys:
-        return None
+
+    event_anchor_idx: Optional[int] = None
+    if event_record.get("top_point_index") is not None:
+        try:
+            event_anchor_idx = int(event_record.get("top_point_index"))
+        except Exception:
+            event_anchor_idx = None
+    if event_anchor_idx is None:
+        event_anchor_idx = int((int(span[0]) + int(span[1])) // 2)
 
     observed_support_count = _count_observed_points_between(observed_mask_window, span[0], span[1])
+    if observed_support_count > 24:
+        clipped_span = _clip_span_to_anchor_budget(
+            span,
+            observed_mask_window,
+            anchor_idx=event_anchor_idx,
+            min_observed=8,
+            max_observed=18,
+            prefer_post=True,
+        )
+        if clipped_span is None:
+            return None
+        span = clipped_span
+        observed_support_count = _count_observed_points_between(observed_mask_window, span[0], span[1])
     if observed_support_count < 4 or observed_support_count > 24:
+        return None
+    span_key = _span_key(span)
+    if span_key in existing_span_keys:
         return None
 
     values = np.asarray(values_window, dtype=float).reshape(-1)
@@ -1467,7 +1551,7 @@ def _build_regime_fragment_candidate(
         anchor_kind="event_span",
         anchor_source_tool=tool_name,
         anchor_span=span,
-        anchor_top_point=int(event_record.get("top_point_index")) if event_record.get("top_point_index") is not None else None,
+        anchor_top_point=event_anchor_idx,
         supporting_tools=[tool_name],
         basis_type="regime_fragment_restoration",
         support_strength={
@@ -1544,6 +1628,16 @@ def _build_window_body_candidate_from_top_point(
         body_span = containing_anchor[0]
     else:
         body_span = min(body_spans, key=lambda span: min(abs(int(span[0]) - anchor_idx), abs(int(span[1]) - anchor_idx)))
+    body_span = _clip_span_to_anchor_budget(
+        body_span,
+        observed,
+        anchor_idx=anchor_idx,
+        min_observed=6,
+        max_observed=18,
+        prefer_post=True,
+    )
+    if body_span is None:
+        return None
     normalized_spans, _warnings = _normalize_predicted_spans_no_merge([body_span], window_points=window_points)
     if len(normalized_spans) != 1:
         return None
@@ -1776,6 +1870,16 @@ def _build_regime_fragment_candidates_from_top_point(
     )
     if len(body_candidate_points) >= 8:
         body_span = [int(body_candidate_points[0]), int(body_candidate_points[-1])]
+        body_span = _clip_span_to_anchor_budget(
+            body_span,
+            observed,
+            anchor_idx=anchor_idx,
+            min_observed=8,
+            max_observed=18,
+            prefer_post=(preferred_side == "post_change"),
+        )
+        if body_span is None:
+            return out
         normalized_body_spans, _warnings = _normalize_predicted_spans_no_merge(
             [body_span],
             window_points=window_points,
@@ -1785,7 +1889,7 @@ def _build_regime_fragment_candidates_from_top_point(
             body_key = _span_key(body_span)
             if body_key not in existing_span_keys:
                 observed_support_count = _count_observed_points_between(observed, body_span[0], body_span[1])
-                if 8 <= observed_support_count <= 48:
+                if 8 <= observed_support_count <= 24:
                     out.append(
                         _make_candidate_record(
                             candidate_id=f"latent_regime_{tool_name}_tp_{anchor_idx}_event_segment",
