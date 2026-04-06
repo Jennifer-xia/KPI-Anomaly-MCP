@@ -448,6 +448,12 @@ def _candidate_review_against_reference(
         and regime_side in {"event_segment", "post_change"}
         and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
     )
+    latent_only_window = bool(
+        candidate_pool_summary.get("candidate_count_final", 0) == 0
+        and candidate_pool_summary.get("candidate_count_raw", 0) == 0
+        and candidate_pool_summary.get("candidate_count_suppressed", 0) == 0
+        and candidate_pool_summary.get("candidate_count_latent_anchor", 0) > 0
+    )
     event_body_score = float(
         0.45 * min(candidate_vs_outside_shift, 3.0)
         + 0.25 * min(local_prominence / 4.0, 3.0)
@@ -513,9 +519,26 @@ def _candidate_review_against_reference(
                     "Latent post-change regime fragment is present, but its event-body evidence is still too weak for "
                     "confident restoration."
                 )
-        elif not (peak_deviation >= 2.75 and window_level_shift >= 2.0):
+        elif not (peak_deviation >= 2.75 and window_level_shift >= 2.0 and candidate_vs_outside_shift >= 2.0):
             review_vote = "uncertain"
             reason = "Latent regime fragment does not deviate enough from the reference window for restoration."
+    if (
+        candidate_type == "regime_fragment_candidate"
+        and regime_side == "pre_change"
+        and latent_only_window
+        and review_vote == "support"
+    ):
+        if not (
+            peak_deviation >= 9.0
+            and window_level_shift >= 4.0
+            and candidate_vs_outside_shift >= 4.0
+            and local_prominence >= 10.0
+        ):
+            review_vote = "uncertain"
+            reason = (
+                "Pure-latent pre-change fragment is too easy to confuse with background-side regime variation, so "
+                "secondary review will not restore it without exceptionally strong evidence."
+            )
     if (
         candidate_type == "regime_fragment_candidate"
         and regime_side == "event_segment"
@@ -754,6 +777,34 @@ def _recommend_from_reviews(
             and str(item.get("review_vote", "") or "") in {"support", "adjust_boundary"}
         )
 
+    def _is_pure_latent_window(
+        *,
+        final_reviews: List[CandidateReview],
+        non_final_reviews: List[CandidateReview],
+    ) -> bool:
+        if final_reviews:
+            return False
+        return not any(
+            str(item.get("candidate_type", "") or "") in {"raw_verdict_span", "suppressed_formal_span"}
+            for item in non_final_reviews
+        )
+
+    def _meets_pure_latent_restore_bar(item: CandidateReview) -> bool:
+        if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
+            return False
+        if str(item.get("regime_side", "") or "") not in {"post_change", "event_segment"}:
+            return False
+        return bool(
+            _safe_float(item.get("candidate_vs_outside_shift")) >= 2.0
+            and _safe_float(item.get("event_body_score")) >= 2.1
+            and _safe_float(item.get("local_prominence")) >= 6.0
+            and _safe_float(item.get("post_anchor_ratio")) >= 0.6
+            and (
+                _safe_float(item.get("window_level_shift_vs_reference")) >= 2.0
+                or _safe_float(item.get("peak_deviation_vs_reference")) >= 2.5
+            )
+        )
+
     def _regime_side_rank(item: CandidateReview) -> int:
         if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
             return 3
@@ -877,6 +928,10 @@ def _recommend_from_reviews(
         if str(item.get("candidate_type", "") or "") != "final_reported_span"
     ]
     best_supported_non_final = _choose_best_supported_candidate(non_final_reviews)
+    pure_latent_window = _is_pure_latent_window(
+        final_reviews=final_reviews,
+        non_final_reviews=non_final_reviews,
+    )
     span_actions: List[Dict[str, Any]] = []
 
     for item in final_reviews:
@@ -900,6 +955,15 @@ def _recommend_from_reviews(
 
     if final_spans and final_reviews and all(item.get("review_vote") == "reject" for item in final_reviews):
         if best_supported_non_final is not None:
+            if pure_latent_window and not _meets_pure_latent_restore_bar(best_supported_non_final):
+                return (
+                    "override_to_empty",
+                    "All currently reported spans were rejected, and the remaining latent-only candidates are not strong enough for safe restoration.",
+                    None,
+                    None,
+                    None,
+                    span_actions,
+                )
             chosen_span = [
                 int(best_supported_non_final["candidate_span"][0]),
                 int(best_supported_non_final["candidate_span"][1]),
@@ -1012,6 +1076,15 @@ def _recommend_from_reviews(
 
     if not final_spans:
         if best_supported_non_final is not None:
+            if pure_latent_window and not _meets_pure_latent_restore_bar(best_supported_non_final):
+                return (
+                    "keep_final_result",
+                    "No current span is reported, and the best latent-only candidate is still too weak for safe restoration.",
+                    None,
+                    None,
+                    None,
+                    [],
+                )
             chosen = best_supported_non_final
             chosen_span = [int(chosen["candidate_span"][0]), int(chosen["candidate_span"][1])]
             span_actions.append(

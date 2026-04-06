@@ -1547,7 +1547,7 @@ def _build_regime_fragment_candidate(
         anchor_idx=event_anchor_idx,
         min_observed=6,
         max_observed=20,
-        required_ratio=0.55,
+        required_ratio=0.6,
     ) or span
     observed_support_count = _count_observed_points_between(observed_mask_window, span[0], span[1])
     if observed_support_count < 4 or observed_support_count > 24:
@@ -1692,7 +1692,7 @@ def _build_window_body_candidate_from_top_point(
         anchor_idx=anchor_idx,
         min_observed=6,
         max_observed=18,
-        required_ratio=0.6,
+        required_ratio=0.7,
     ) or body_span
     normalized_spans, _warnings = _normalize_predicted_spans_no_merge([body_span], window_points=window_points)
     if len(normalized_spans) != 1:
@@ -1942,7 +1942,7 @@ def _build_regime_fragment_candidates_from_top_point(
             anchor_idx=anchor_idx,
             min_observed=8,
             max_observed=18,
-            required_ratio=0.6 if preferred_side == "post_change" else 0.5,
+            required_ratio=0.7 if preferred_side == "post_change" else 0.55,
         ) or body_span
         normalized_body_spans, _warnings = _normalize_predicted_spans_no_merge(
             [body_span],
