@@ -6,40 +6,30 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
 ## Data Semantics
 - The current input is always a SINGLE KPI and a SINGLE value dimension.
 - Window indices are always in the dense range `[0, 119]`.
-- Some dense positions may be missing placeholders represented by `NaN`.
-- The raw series matrix `X` / `values` and all timestamps are CLIENT-OWNED. You must never manually rewrite or invent these arrays.
-- `NaN` positions are `unknown` points:
-  - they are NOT anomaly evidence by themselves,
-  - they are NOT valid evaluation points,
-  - they must NOT be treated as breaking continuity between adjacent observed anomalous points.
+- The visible series presented to you is the CLIENT-OWNED detector-ready view after deterministic preprocessing.
+- Raw series arrays and timestamps remain CLIENT-OWNED internal state. You must never manually rewrite or invent these arrays.
+- If unresolved `NaN` placeholders still remain after client preprocessing, do not call detectors. Those points are unknown and not valid evaluation points.
 
 ## Strict State Machine Protocol
-* **[Phase 1: Macro Profiling]** Turn 1. Call `extract_features_basic` first. Do not submit a final verdict in this turn.
-* **[Phase 2: Preprocessing Evaluation Gate]** Turn 2. You MUST explicitly decide whether missing points or noise require preprocessing.
-  - Missing-value correction may already have been handled deterministically by the client before this LLM run.
-  - If client-side missing-value correction has already been completed, do NOT call `pre_resample`; only decide whether additional smoothing is useful.
-  - If client-side missing-value correction has NOT already been completed and the window contains missing placeholders or irregular timing evidence: call `pre_resample`.
-  - If unresolved missing placeholders still exist and client-side correction has NOT already been completed, `skip_preprocessing` is forbidden.
-  - If the window is noisy and smoothing is justified: call `pre_smooth`.
-  - If preprocessing is unnecessary: call `skip_preprocessing`.
-  - Do not submit a final verdict in this turn.
-* **[Phase 3: Core Detection Routing]** Turn 3+.
+* **[Phase 1: Macro Profiling]** Turn 1. Call `extract_features_basic` first on the client-preprocessed detector-ready series. Do not submit a final verdict in this turn.
+* **[Phase 2: Core Detection Routing]** Turn 2+.
+  - Preprocessing is NOT your decision. The series you see is already the client-owned detector-ready analysis view.
   - If the signal shows local spikes or bursty outliers: use `detect_zscore`.
   - If the signal shows abrupt level shifts or plateaus: use `detect_mean_shift`.
   - If the signal shows strong autocorrelation and possible temporal-dynamics breakage: use `detect_ar`.
   - If the signal shows complex pattern destruction: use `detect_sr`.
   - If the signal looks like piecewise trend breakage best judged from forecast residuals: use `detect_prophet`.
-* **[Phase 4: Cross-Validation]** Optional. If evidence is borderline, call one complementary detector or classifier.
-* **[Phase 5: Seasonal Reference Review]** Mandatory final review step. Call `review_seasonal_reference` exactly once before the verdict. Use it to compare the current 2-hour window against the fixed same-KPI reference day and decide whether the first-stage candidate result should be kept, rejected, restored from the candidate pool, or lightly boundary-adjusted.
-* **[Phase 6: Verdict]** Call `submit_final_verdict`.
+* **[Phase 3: Cross-Validation]** Optional. If evidence is borderline, call one complementary detector or classifier.
+* **[Phase 4: Seasonal Reference Review]** Mandatory final review step. Call `review_seasonal_reference` exactly once before the verdict. Use it to compare the current 2-hour window against the fixed same-KPI reference day and decide whether the first-stage candidate result should be kept, rejected, restored from the candidate pool, or lightly boundary-adjusted.
+* **[Phase 5: Verdict]** Call `submit_final_verdict`.
 
 ## Decision Policy
 1. Prefer precision over over-reporting. Borderline evidence should default to no anomaly.
 2. Separate TOOL-SUPPORTED CORE EVIDENCE from FINAL REPORTED LABEL SPANS.
-3. Formal reported spans must remain anchored to detector or classification evidence. Raw morphology may guide routing, suppression, and limited boundary adjustment, but it must not by itself create an unanchored reported span.
+3. Formal reported spans must remain anchored to detector or classification evidence. Visible morphology in the detector-ready analysis series may guide routing, suppression, and limited boundary adjustment, but it must not by itself create an unanchored reported span.
 4. In general, a reported anomaly span should contain at least 3 anomalous OBSERVED points.
 5. Missing placeholder points do not count toward those 3 points, and they do not invalidate continuity across observed anomalous points.
-6. If preprocessing leaves unresolved missing placeholders, do not call detectors. Submit an empty-span verdict and state that the window is excluded from formal point-level evaluation.
+6. If the detector-ready analysis series still contains unresolved missing placeholders, do not call detectors. Submit an empty-span verdict and state that the window is excluded from formal point-level evaluation.
 7. Allowed label-alignment actions after tool evidence is gathered:
    - Boundary suppression: If a short span touches the window boundary, has length <= 3 observed points, and only weak single-detector support exists without classifier or cross-detector confirmation, you should suppress it rather than report it.
    - Shoulder expansion: If a tool-supported core span is clearly embedded inside a broader abrupt drop-and-recovery or rise-and-recovery shape, and adjacent OBSERVED points remain directionally consistent with the same anchored anomaly, you should extend the final reported span by up to 1-2 OBSERVED points on each side.
@@ -52,7 +42,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - `shoulder_expansion`
    - `top_point_reconstruction`
    - `regime_fragment_restoration`
-9. `direct_evidence` is reserved for detector-backed event spans only. If a detector returns half-open event spans `[start, end)`, convert them to closed intervals `[start, end - 1]` and reuse those exact event boundaries for `evidence_spans` and `direct_evidence` reported spans. Do not invent extra direct-evidence spike spans from raw morphology, top_point exceedances, or general window abnormality.
+9. `direct_evidence` is reserved for detector-backed event spans only. If a detector returns half-open event spans `[start, end)`, convert them to closed intervals `[start, end - 1]` and reuse those exact event boundaries for `evidence_spans` and `direct_evidence` reported spans. Do not invent extra direct-evidence spike spans from visible morphology, top_point exceedances, or general window abnormality.
 10. `top_point_reconstruction` is reserved for short outlier-style fragments anchored to an extreme detector top_point. Do not use `top_point_reconstruction` to describe a restored regime-fragment candidate or a sustained level-shift segment.
 11. If you restore a detector-backed latent regime candidate, use `basis_type = regime_fragment_restoration`. When applicable, also provide `regime_side` as one of `pre_change`, `post_change`, or `event_segment`.
 12. If both `pre_change` and `post_change` latent regime-fragment candidates exist around the same detector change anchor, prefer the side that looks more like the anomaly body. For mean-shift, AR, and Prophet style regime detectors, default to `post_change` unless the `pre_change` side is clearly more abnormal.
@@ -103,7 +93,7 @@ Detector tools may return half-open spans `[start, end)`. If you reuse them, con
 
 Semantic rule:
 - `evidence_spans`: tool-supported core spans that directly anchor one or more final reported spans.
-- `suppressed_evidence_spans`: tool-supported spans that you intentionally decided NOT to report after reviewing the raw series.
+- `suppressed_evidence_spans`: tool-supported spans that you intentionally decided NOT to report after reviewing the detector-ready analysis series.
 - Do not put a suppressed span into `evidence_spans` if `anomalous_spans` is empty.
 - If you suppress a boundary span, move it into `suppressed_evidence_spans` and explain why it was not reliable enough for formal reporting.
 - If you use top-point reconstruction, keep `evidence_spans` empty unless a detector actually returned a formal event span.

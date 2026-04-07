@@ -3623,7 +3623,6 @@ class QwenMCPAgentRunner:
             int(x) for x in config.get("preprocess_source_timestamps_ms", timestamps_ms or [])
         ]
         preprocess_max_gap_sec = float(config.get("preprocess_max_gap_sec", DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC))
-        allow_pre_resample_phase = bool(config.get("allow_pre_resample_phase", True))
         client_preprocess_note = str(config.get("client_preprocess_note", "")).strip()
         initial_preprocess_context_policy = str(config.get("initial_preprocess_context_policy", "window_self"))
         client_preprocessing_applied = bool(config.get("client_preprocessing_applied", False))
@@ -3685,7 +3684,7 @@ class QwenMCPAgentRunner:
             verdict_source: Optional[str] = None
             incomplete_verdict_reason: Optional[str] = None
 
-            current_std = float(np.nanstd(X_window[:, 0]))
+            current_std = float(np.nanstd(feature_window[:, 0]))
             if current_std <= DEFAULT_FLATLINE_STD_THRESHOLD:
                 print(
                     f"   [System] 🛡️ Zero-Variance Short-Circuit Triggered: Flatline or micro-noise detected "
@@ -3740,13 +3739,20 @@ class QwenMCPAgentRunner:
                 )
                 continue
 
-            valid_dims = [d for d in range(N) if float(np.nanstd(X_window[:, d])) > 1e-8]
-            diff_stds = [float(np.nanstd(np.diff(X_window[:, d]))) for d in range(N)]
+            valid_dims = [d for d in range(N) if float(np.nanstd(feature_window[:, d])) > 1e-8]
+            diff_stds = [float(np.nanstd(np.diff(feature_window[:, d]))) for d in range(N)]
             diff_std_mean = float(np.mean(diff_stds)) if diff_stds else 0.0
             missing_profile = _summarize_unknown_profile(~np.isfinite(X_window[:, 0]))
-            raw_series_flat = [
-                None if not np.isfinite(v) else round(float(v), 3) for v in np.asarray(X_window[:, 0], dtype=float).tolist()
+            analysis_series_flat = [
+                None if not np.isfinite(v)
+                else round(float(v), 3)
+                for v in np.asarray(current_X_window[:, 0], dtype=float).tolist()
             ]
+            analysis_view_note = (
+                client_preprocess_note
+                if client_preprocess_note
+                else "Client passed the detector-ready preprocessed series directly; no interpolation or smoothing changed this window."
+            )
 
             summary = (
                 f"### Window Data Profile (Series: {target_machine}, Window Index: {current_window_idx}, "
@@ -3760,12 +3766,14 @@ class QwenMCPAgentRunner:
             summary += f"- Longest missing run: {missing_profile['longest_missing_run']}\n"
             summary += f"- Starts with missing: {missing_profile['starts_with_missing']}\n"
             summary += f"- Ends with missing: {missing_profile['ends_with_missing']}\n\n"
-            if client_preprocess_note:
-                summary += f"- Client Detector-Ready Preprocessing: {client_preprocess_note}\n\n"
-            summary += "### Raw Value Series (Univariate)\n"
-            summary += "Below is the exact 1D time-series data for this window. null means an unknown placeholder point introduced during time-axis densification.\n"
+            summary += f"- Client Detector-Ready Preprocessing: {analysis_view_note}\n\n"
+            summary += "### Analysis Value Series (Client-Preprocessed Detector-Ready View)\n"
+            summary += (
+                "Below is the only 1D series you should analyze. It is the client-owned detector-ready view after "
+                "deterministic preprocessing. null means an unresolved unknown placeholder, and if any remain you must not call detectors.\n"
+            )
             summary += "```json\n"
-            summary += json.dumps(raw_series_flat, ensure_ascii=False)
+            summary += json.dumps(analysis_series_flat, ensure_ascii=False)
             summary += "\n```\n"
 
             messages = [
@@ -3786,96 +3794,15 @@ class QwenMCPAgentRunner:
                 if turn == 0:
                     allowed_names = {"extract_features_basic"}
                     current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
-                elif turn == 1:
-                    if not allow_pre_resample_phase:
-                        allowed_names = {"pre_smooth"}
-                        current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
-                        current_tools.append(
-                            {
-                                "type": "function",
-                                "function": {
-                                    "name": "skip_preprocessing",
-                                    "description": "Call this tool to explicitly declare that no additional smoothing is needed.",
-                                    "parameters": {
-                                        "type": "object",
-                                        "properties": {
-                                            "thought_process": {
-                                                "type": "string",
-                                                "description": "(MANDATORY) Explain exactly why additional smoothing is unnecessary.",
-                                            }
-                                        },
-                                        "required": ["thought_process"],
-                                    },
-                                },
-                            }
-                        )
-                        print("   [Agent] ⚠️ Phase 2 Gate: Client-side deterministic preprocessing already handled missing-value repair. Only smoothing remains optional.")
-                        messages.append(
-                            {
-                                "role": "system",
-                                "content": (
-                                    "System Directive: You are now at Turn 2 (Phase 2). Missing-value correction, if needed, has already been handled deterministically by the client before this LLM run. "
-                                    "In this phase you may only decide whether additional smoothing is helpful. Call 'pre_smooth' or 'skip_preprocessing'. "
-                                    "Do NOT invent or overwrite X/values/timestamps manually. The client owns all data arrays."
-                                ),
-                            }
-                        )
-                    elif preprocess_required:
-                        allowed_names = {"pre_resample"}
-                        current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
-                        print("   [Agent] ⚠️ Phase 2 Gate: Missing placeholders detected. Forcing resampling-only preprocessing.")
-                        messages.append(
-                            {
-                                "role": "system",
-                                "content": (
-                                    "System Directive: You are now at Turn 2 (Phase 2). This window contains unknown placeholder points. "
-                                    "You MUST call 'pre_resample'. 'skip_preprocessing' is forbidden when missing placeholders exist. "
-                                    "Do NOT invent or overwrite X/values/timestamps manually. The client owns all data arrays."
-                                ),
-                            }
-                        )
-                    else:
-                        allowed_names = {"pre_smooth", "pre_resample"}
-                        current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
-                        current_tools.append(
-                            {
-                                "type": "function",
-                                "function": {
-                                    "name": "skip_preprocessing",
-                                    "description": "Call this tool to explicitly declare that the data is clean and preprocessing is not needed.",
-                                    "parameters": {
-                                        "type": "object",
-                                        "properties": {
-                                            "thought_process": {
-                                                "type": "string",
-                                                "description": "(MANDATORY) Explain exactly why the data is considered clean and why preprocessing is skipped.",
-                                            }
-                                        },
-                                        "required": ["thought_process"],
-                                    },
-                                },
-                            }
-                        )
-                        print("   [Agent] ⚠️ Phase 2 Gate: Masking detection tools. Forcing preprocessing evaluation.")
-                        messages.append(
-                            {
-                                "role": "system",
-                                "content": (
-                                    "System Directive: You are now at Turn 2 (Phase 2). You MUST evaluate preprocessing. "
-                                    "Call 'pre_smooth', 'pre_resample', or 'skip_preprocessing'. Detection tools are currently hidden. "
-                                    "Do NOT invent or overwrite X/values/timestamps manually. The client owns all data arrays."
-                                ),
-                            }
-                        )
                 elif current_missing_points > 0:
                     allowed_names = {"submit_final_verdict"}
                     current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
-                    print("   [Agent] ⚠️ Detection disabled: unresolved missing points remain after preprocessing.")
+                    print("   [Agent] ⚠️ Detection disabled: unresolved missing points remain after client-side preprocessing.")
                     messages.append(
                         {
                             "role": "system",
                             "content": (
-                                "System Directive: Missing placeholders still remain unresolved after preprocessing. "
+                                "System Directive: Missing placeholders still remain unresolved after client-side preprocessing. "
                                 "Detection tools are disabled because downstream detectors must only see detector-ready finite inputs. "
                                 "You MUST call 'submit_final_verdict' now. Return evidence_spans=[], suppressed_evidence_spans=[], "
                                 "anomalous_spans=[], span_decisions=[] and explain that this window is excluded from formal point-level "
@@ -3886,7 +3813,7 @@ class QwenMCPAgentRunner:
                 elif enable_secondary_review and review_turn_idx is not None and turn == review_turn_idx:
                     allowed_names = {"review_seasonal_reference"}
                     current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
-                    print("   [Agent] Phase 5 Gate: Forcing mandatory seasonal reference review.")
+                    print("   [Agent] Phase 4 Gate: Forcing mandatory seasonal reference review.")
                     messages.append(
                         {
                             "role": "system",
@@ -4855,12 +4782,11 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                         "enable_secondary_review": enable_secondary_review,
                         "secondary_review_config": copy.deepcopy(secondary_review_config),
                         "current_csv_path": str(csv_path),
-                        "feature_data_matrix": data_matrix_1d,
+                        "feature_data_matrix": detector_matrix_1d,
                         "detector_data_matrix": detector_matrix_1d,
                         "preprocess_source_matrix": values_dense,
                         "preprocess_source_timestamps_ms": timestamps_ms_dense,
                         "preprocess_max_gap_sec": DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC,
-                        "allow_pre_resample_phase": False,
                         "client_preprocess_note": client_preprocess_note,
                         "initial_preprocess_context_policy": initial_preprocess_context_policy,
                         "client_preprocessing_applied": client_preprocessing_applied,

@@ -237,8 +237,8 @@ def pre_resample(
     target_timestamps_ms: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
     """
-    [PHASE 2: PREPROCESSING] Fills missing points and, when needed, rebuilds a regular time grid.
-    Use this tool when Phase 1 indicates NaN placeholders, missing timestamps, or uneven sampling intervals.
+    [CLIENT-OWNED PREPROCESS HELPER] Fills missing points and, when needed, rebuilds a regular time grid.
+    This helper is intended for deterministic client-side preprocessing before the LLM run.
     Args:
         timestamps_ms: List of original timestamps.
         values: 2D list of original data matrix. `null` placeholders are allowed and will be treated as NaN.
@@ -271,8 +271,8 @@ def pre_smooth(
     return_residual: bool = False,
 ) -> Dict[str, Any]:
     """
-    [PHASE 2: PREPROCESSING] Applies smoothing as a REAL transformation step.
-    Use this tool when Phase 1 indicates noisy fluctuations or when local abnormal clusters may be hidden in noise. If you want downstream detectors to operate on the residual-transformed signal, set return_residual=True.
+    [CLIENT-OWNED PREPROCESS HELPER] Applies smoothing as a deterministic preprocessing step before the LLM run.
+    If you want downstream detectors to operate on the residual-transformed signal, set return_residual=True.
     Args:
         values: 2D list of original data matrix. `null` placeholders are allowed and will be treated as NaN.
         method: Smoothing method ('moving_average', etc.).
@@ -302,10 +302,10 @@ def extract_features_basic(
     config: Optional[BasicFeaturesConfig] = None,
 ) -> Dict[str, Any]:
     """
-    [PHASE 1: MACRO PROFILING] Extracts MACRO statistical summaries from the time-series window.
+    [PHASE 1: MACRO PROFILING] Extracts MACRO statistical summaries from the detector-ready time-series window.
     MUST be the first tool called. Provides essential routing features like 'diff_std' and 'lag-1 autocorrelation'.
     Args:
-        X: 2D list of raw data matrix. `null` placeholders are allowed and will be treated as NaN.
+        X: 2D list of detector-ready data matrix prepared by the client preprocessing pipeline.
         timestamps_ms: Optional timestamps.
         config: Optional configuration object.
     Returns:
