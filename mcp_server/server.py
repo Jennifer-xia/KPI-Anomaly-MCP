@@ -117,6 +117,39 @@ class ProphetConfig(BaseModel):
     )
 
 
+class RupturesConfig(BaseModel):
+    score_threshold: float = Field(
+        default=3.0,
+        ge=3.0,
+        le=3.0,
+        description="Robust local change-score threshold. Strictly locked to 3.0."
+    )
+    min_segment_points: int = Field(
+        default=4,
+        ge=4,
+        le=12,
+        description="Minimum points required on each side of a candidate change or restored segment."
+    )
+    max_change_points: int = Field(
+        default=2,
+        ge=1,
+        le=5,
+        description="Maximum number of change anchors to keep from the current window."
+    )
+    jump: int = Field(
+        default=1,
+        ge=1,
+        le=4,
+        description="Subsampling jump used by the segmentation backend when available."
+    )
+    penalty: float = Field(
+        default=8.0,
+        ge=2.0,
+        le=20.0,
+        description="Penalty used by the ruptures backend when available."
+    )
+
+
 class SeasonalReviewConfig(BaseModel):
     observed_ratio_threshold: float = Field(
         default=0.95,
@@ -209,6 +242,10 @@ _DETECT_SR = _resolve_callable(
 _DETECT_AR = _resolve_callable(
     "mcp_server.tools.detection.ar",
     ["detect_ar"],
+)
+_DETECT_RUPTURES = _resolve_callable(
+    "mcp_server.tools.detection.ruptures",
+    ["detect_ruptures"],
 )
 _DETECT_PROPHET = _resolve_callable(
     "mcp_server.tools.detection.prophet",
@@ -430,6 +467,33 @@ def detect_ar(
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
         _DETECT_AR,
+        base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
+        config=cfg_dict,
+    )
+    return _to_dict_result(out)
+
+
+@mcp.tool(name="detect_ruptures")
+def detect_ruptures(
+    X: MatrixInput,
+    timestamps_ms: Optional[List[int]] = None,
+    config: Optional[RupturesConfig] = None,
+) -> Dict[str, Any]:
+    """
+    [PHASE 3: DETECTION] Change-point / segment detector for sustained anomalies.
+    Prefer this when the window shows level shifts, plateaus, or a longer regime break where the LLM needs a
+    detector-backed post-change or event-segment anchor instead of only a short spike.
+    Args:
+        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
+            preprocessing to have resolved missing points first.
+        timestamps_ms: Optional timestamps.
+        config: Configuration containing robust change-score threshold and segmentation controls.
+    Returns:
+        JSON object complying with DetectionResultBase protocol, including 'events' array.
+    """
+    cfg_dict = config.model_dump(exclude_unset=True) if config else {}
+    out = _call_adaptively(
+        _DETECT_RUPTURES,
         base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
         config=cfg_dict,
     )

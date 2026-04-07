@@ -537,7 +537,7 @@ def _candidate_review_against_reference(
     event_body_like = bool(
         candidate_type == "regime_fragment_candidate"
         and regime_side in {"event_segment", "post_change"}
-        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
+        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}
     )
     latent_only_window = bool(
         candidate_pool_summary.get("candidate_count_final", 0) == 0
@@ -673,7 +673,7 @@ def _candidate_review_against_reference(
         candidate_type == "regime_fragment_candidate"
         and regime_side == "event_segment"
         and review_vote == "uncertain"
-        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
+        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}
         and observed_support_count >= 6
         and local_prominence >= 3.8
         and peak_deviation >= 1.0
@@ -691,7 +691,7 @@ def _candidate_review_against_reference(
         candidate_type == "regime_fragment_candidate"
         and regime_side == "post_change"
         and review_vote == "uncertain"
-        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet"}
+        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}
         and observed_support_count >= 5
         and local_prominence >= 3.4
         and peak_deviation >= 0.95

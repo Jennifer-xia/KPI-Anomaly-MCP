@@ -1531,7 +1531,7 @@ def _build_regime_fragment_candidate(
     if not isinstance(event_record, dict):
         return None
     tool_name = str(event_record.get("tool_name", "") or "")
-    if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet"}:
+    if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}:
         return None
     event_span = event_record.get("span")
     if not isinstance(event_span, list) or len(event_span) < 2:
@@ -1653,7 +1653,7 @@ def _build_window_body_candidate_from_top_point(
     if not isinstance(top_point_record, dict):
         return None
     tool_name = str(top_point_record.get("tool_name", "") or "")
-    if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet"}:
+    if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}:
         return None
     try:
         anchor_idx = int(top_point_record.get("t_index"))
@@ -1821,7 +1821,7 @@ def _build_regime_fragment_candidates_from_top_point(
     if not isinstance(top_point_record, dict):
         return []
     tool_name = str(top_point_record.get("tool_name", "") or "")
-    if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet"}:
+    if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}:
         return []
     try:
         anchor_idx = int(top_point_record.get("t_index"))
@@ -3104,7 +3104,7 @@ def _validate_llm_span_alignment(
                     tool_name = str(top_point.get("tool_name", "") or "")
                     if supporting_tools and tool_name not in supporting_tools:
                         continue
-                    if tool_name in {"detect_mean_shift", "detect_ar", "detect_prophet"}:
+                    if tool_name in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}:
                         anchored = True
                         break
             if not anchored:
@@ -3848,6 +3848,7 @@ class QwenMCPAgentRunner:
                     allowed_names = {
                         "detect_zscore",
                         "detect_mean_shift",
+                        "detect_ruptures",
                         "detect_sr",
                         "detect_ar",
                         "detect_prophet",
