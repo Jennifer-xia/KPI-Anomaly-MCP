@@ -21,28 +21,12 @@ from mcp_server.schemas.review import (
     ReviewCandidateRecord,
 )
 from mcp_server.tools.preprocess.interpolate import pre_resample as _LOCAL_PRE_RESAMPLE
-from mcp_server.tools.preprocess.smooth import pre_smooth as _LOCAL_PRE_SMOOTH
 
 
 DEFAULT_KPI_INTERVAL_SEC = 60
 DEFAULT_KPI_DAY_POINTS = 1440
 DEFAULT_KPI_TIMEZONE = ZoneInfo("Asia/Shanghai")
 DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC = float(os.getenv("KPI_PRE_RESAMPLE_MAX_GAP_SEC", "300"))
-DEFAULT_KPI_CLIENT_SMOOTH_ENABLED = str(os.getenv("KPI_CLIENT_SMOOTH_ENABLED", "false")).strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
-DEFAULT_KPI_CLIENT_SMOOTH_METHOD = str(os.getenv("KPI_CLIENT_SMOOTH_METHOD", "moving_average")).strip()
-try:
-    DEFAULT_KPI_CLIENT_SMOOTH_WINDOW = int(os.getenv("KPI_CLIENT_SMOOTH_WINDOW", "5"))
-except Exception:
-    DEFAULT_KPI_CLIENT_SMOOTH_WINDOW = 5
-try:
-    DEFAULT_KPI_CLIENT_SMOOTH_ALPHA = float(os.getenv("KPI_CLIENT_SMOOTH_ALPHA", "0.3"))
-except Exception:
-    DEFAULT_KPI_CLIENT_SMOOTH_ALPHA = 0.3
 
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
@@ -296,34 +280,6 @@ def _run_reference_pre_resample_projection(
     return new_X, result, None
 
 
-def _run_reference_pre_smooth_window(
-    *,
-    values_matrix: np.ndarray,
-    expected_shape: Tuple[int, int],
-    method: str,
-    window: int,
-    alpha: float,
-) -> Tuple[Optional[np.ndarray], Dict[str, Any], Optional[str]]:
-    try:
-        result = _LOCAL_PRE_SMOOTH(
-            values=np.asarray(values_matrix, dtype=float).tolist(),
-            method=str(method),
-            window=int(window),
-            alpha=float(alpha),
-            return_residual=False,
-        )
-    except Exception as exc:
-        return None, {}, f"reference pre_smooth failed: {exc}"
-    new_X, preprocess_error = _try_extract_preprocessed_window(result)
-    if preprocess_error is not None:
-        return None, result, preprocess_error
-    if new_X is None:
-        return None, result, "reference pre_smooth returned no X"
-    if tuple(new_X.shape) != tuple(expected_shape):
-        return None, result, f"reference pre_smooth shape mismatch: {new_X.shape} vs {expected_shape}"
-    return new_X, result, None
-
-
 def _preprocess_reference_window(
     *,
     reference_day: Dict[str, Any],
@@ -346,6 +302,7 @@ def _preprocess_reference_window(
         "smooth_applied": False,
         "resample_error": None,
         "smooth_error": None,
+        "smooth_skipped_by_policy": True,
     }
 
     projected_matrix, projected_result, projected_error = _run_reference_pre_resample_projection(
@@ -361,21 +318,6 @@ def _preprocess_reference_window(
         preprocess_meta["resample_meta"] = projected_result.get("meta", {}) if isinstance(projected_result, dict) else {}
     else:
         preprocess_meta["resample_error"] = projected_error
-
-    if DEFAULT_KPI_CLIENT_SMOOTH_ENABLED:
-        smoothed_matrix, smoothed_result, smoothed_error = _run_reference_pre_smooth_window(
-            values_matrix=processed_window,
-            expected_shape=tuple(raw_values_window.shape),
-            method=DEFAULT_KPI_CLIENT_SMOOTH_METHOD,
-            window=DEFAULT_KPI_CLIENT_SMOOTH_WINDOW,
-            alpha=DEFAULT_KPI_CLIENT_SMOOTH_ALPHA,
-        )
-        if smoothed_error is None and smoothed_matrix is not None:
-            processed_window = smoothed_matrix
-            preprocess_meta["smooth_applied"] = True
-            preprocess_meta["smooth_meta"] = smoothed_result.get("meta", {}) if isinstance(smoothed_result, dict) else {}
-        else:
-            preprocess_meta["smooth_error"] = smoothed_error
 
     return processed_window, np.asarray(raw_observed_window, dtype=np.int32).reshape(-1), preprocess_meta
 
