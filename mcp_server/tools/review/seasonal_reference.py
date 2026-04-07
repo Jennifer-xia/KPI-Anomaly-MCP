@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import os
 from datetime import datetime
 from pathlib import Path
 from statistics import median
@@ -19,11 +20,29 @@ from mcp_server.schemas.review import (
     CandidateReview,
     ReviewCandidateRecord,
 )
+from mcp_server.tools.preprocess.interpolate import pre_resample as _LOCAL_PRE_RESAMPLE
+from mcp_server.tools.preprocess.smooth import pre_smooth as _LOCAL_PRE_SMOOTH
 
 
 DEFAULT_KPI_INTERVAL_SEC = 60
 DEFAULT_KPI_DAY_POINTS = 1440
 DEFAULT_KPI_TIMEZONE = ZoneInfo("Asia/Shanghai")
+DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC = float(os.getenv("KPI_PRE_RESAMPLE_MAX_GAP_SEC", "300"))
+DEFAULT_KPI_CLIENT_SMOOTH_ENABLED = str(os.getenv("KPI_CLIENT_SMOOTH_ENABLED", "false")).strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+DEFAULT_KPI_CLIENT_SMOOTH_METHOD = str(os.getenv("KPI_CLIENT_SMOOTH_METHOD", "moving_average")).strip()
+try:
+    DEFAULT_KPI_CLIENT_SMOOTH_WINDOW = int(os.getenv("KPI_CLIENT_SMOOTH_WINDOW", "5"))
+except Exception:
+    DEFAULT_KPI_CLIENT_SMOOTH_WINDOW = 5
+try:
+    DEFAULT_KPI_CLIENT_SMOOTH_ALPHA = float(os.getenv("KPI_CLIENT_SMOOTH_ALPHA", "0.3"))
+except Exception:
+    DEFAULT_KPI_CLIENT_SMOOTH_ALPHA = 0.3
 
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
@@ -230,6 +249,135 @@ def _slice_reference_window(
         np.asarray(values_dense[start:end], dtype=float).reshape(-1, 1),
         np.asarray(observed_mask_dense[start:end], dtype=np.int32).reshape(-1),
     )
+
+
+def _try_extract_preprocessed_window(result: Any) -> Tuple[Optional[np.ndarray], Optional[str]]:
+    if not isinstance(result, dict):
+        return None, "preprocessing result is not a dict"
+    X = result.get("X")
+    if X is None:
+        return None, "preprocessing result missing key 'X'"
+    try:
+        X_arr = np.asarray(X, dtype=float)
+    except Exception as exc:
+        return None, f"failed to cast preprocessing X to ndarray: {exc}"
+    if X_arr.ndim == 1:
+        X_arr = X_arr.reshape(-1, 1)
+    if X_arr.ndim != 2 or X_arr.shape[1] != 1:
+        return None, f"preprocessing X has invalid shape: {X_arr.shape}"
+    return X_arr, None
+
+
+def _run_reference_pre_resample_projection(
+    *,
+    source_timestamps_ms: List[int],
+    source_values: np.ndarray,
+    target_timestamps_ms: List[int],
+    expected_shape: Tuple[int, int],
+    max_gap_sec: float,
+) -> Tuple[Optional[np.ndarray], Dict[str, Any], Optional[str]]:
+    try:
+        result = _LOCAL_PRE_RESAMPLE(
+            timestamps_ms=source_timestamps_ms,
+            values=np.asarray(source_values, dtype=float).tolist(),
+            target_interval_sec=float(DEFAULT_KPI_INTERVAL_SEC),
+            max_gap_sec=float(max_gap_sec),
+            target_timestamps_ms=target_timestamps_ms,
+        )
+    except Exception as exc:
+        return None, {}, f"reference pre_resample failed: {exc}"
+    new_X, preprocess_error = _try_extract_preprocessed_window(result)
+    if preprocess_error is not None:
+        return None, result, preprocess_error
+    if new_X is None:
+        return None, result, "reference pre_resample returned no X"
+    if tuple(new_X.shape) != tuple(expected_shape):
+        return None, result, f"reference pre_resample shape mismatch: {new_X.shape} vs {expected_shape}"
+    return new_X, result, None
+
+
+def _run_reference_pre_smooth_window(
+    *,
+    values_matrix: np.ndarray,
+    expected_shape: Tuple[int, int],
+    method: str,
+    window: int,
+    alpha: float,
+) -> Tuple[Optional[np.ndarray], Dict[str, Any], Optional[str]]:
+    try:
+        result = _LOCAL_PRE_SMOOTH(
+            values=np.asarray(values_matrix, dtype=float).tolist(),
+            method=str(method),
+            window=int(window),
+            alpha=float(alpha),
+            return_residual=False,
+        )
+    except Exception as exc:
+        return None, {}, f"reference pre_smooth failed: {exc}"
+    new_X, preprocess_error = _try_extract_preprocessed_window(result)
+    if preprocess_error is not None:
+        return None, result, preprocess_error
+    if new_X is None:
+        return None, result, "reference pre_smooth returned no X"
+    if tuple(new_X.shape) != tuple(expected_shape):
+        return None, result, f"reference pre_smooth shape mismatch: {new_X.shape} vs {expected_shape}"
+    return new_X, result, None
+
+
+def _preprocess_reference_window(
+    *,
+    reference_day: Dict[str, Any],
+    window_idx: int,
+    window_points: int,
+) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
+    raw_values_window, raw_observed_window = _slice_reference_window(
+        values_dense=reference_day["values_dense"],
+        observed_mask_dense=reference_day["observed_mask_dense"],
+        window_idx=int(window_idx),
+        window_points=int(window_points),
+    )
+    target_timestamps_ms = reference_day["timestamps_ms_dense"][
+        int(window_idx) * int(window_points) : (int(window_idx) + 1) * int(window_points)
+    ]
+
+    processed_window = np.asarray(raw_values_window, dtype=float).copy()
+    preprocess_meta: Dict[str, Any] = {
+        "resample_applied": False,
+        "smooth_applied": False,
+        "resample_error": None,
+        "smooth_error": None,
+    }
+
+    projected_matrix, projected_result, projected_error = _run_reference_pre_resample_projection(
+        source_timestamps_ms=[int(x) for x in np.asarray(reference_day["timestamps_ms_dense"], dtype=np.int64).tolist()],
+        source_values=np.asarray(reference_day["values_dense"], dtype=float),
+        target_timestamps_ms=[int(x) for x in np.asarray(target_timestamps_ms, dtype=np.int64).tolist()],
+        expected_shape=tuple(raw_values_window.shape),
+        max_gap_sec=float(DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC),
+    )
+    if projected_error is None and projected_matrix is not None:
+        processed_window = projected_matrix
+        preprocess_meta["resample_applied"] = True
+        preprocess_meta["resample_meta"] = projected_result.get("meta", {}) if isinstance(projected_result, dict) else {}
+    else:
+        preprocess_meta["resample_error"] = projected_error
+
+    if DEFAULT_KPI_CLIENT_SMOOTH_ENABLED:
+        smoothed_matrix, smoothed_result, smoothed_error = _run_reference_pre_smooth_window(
+            values_matrix=processed_window,
+            expected_shape=tuple(raw_values_window.shape),
+            method=DEFAULT_KPI_CLIENT_SMOOTH_METHOD,
+            window=DEFAULT_KPI_CLIENT_SMOOTH_WINDOW,
+            alpha=DEFAULT_KPI_CLIENT_SMOOTH_ALPHA,
+        )
+        if smoothed_error is None and smoothed_matrix is not None:
+            processed_window = smoothed_matrix
+            preprocess_meta["smooth_applied"] = True
+            preprocess_meta["smooth_meta"] = smoothed_result.get("meta", {}) if isinstance(smoothed_result, dict) else {}
+        else:
+            preprocess_meta["smooth_error"] = smoothed_error
+
+    return processed_window, np.asarray(raw_observed_window, dtype=np.int32).reshape(-1), preprocess_meta
 
 
 def _assess_reference_window_quality(
@@ -1304,9 +1452,8 @@ def review_seasonal_reference(
         raise FileNotFoundError(f"configured reference csv does not exist: {reference_csv_path}")
 
     reference_day = _densify_reference_day(_load_reference_day_csv(reference_csv_path))
-    reference_values_window, reference_observed_window = _slice_reference_window(
-        values_dense=reference_day["values_dense"],
-        observed_mask_dense=reference_day["observed_mask_dense"],
+    reference_values_window, reference_observed_window, reference_preprocess_meta = _preprocess_reference_window(
+        reference_day=reference_day,
         window_idx=int(window_idx),
         window_points=int(DEFAULT_WINDOW_POINTS),
     )
@@ -1372,6 +1519,7 @@ def review_seasonal_reference(
             "kpi_id": str(kpi_id),
             "current_csv_path": str(current_csv_path),
             "window_idx": int(window_idx),
+            "reference_preprocess_meta": reference_preprocess_meta,
             "candidate_pool_size": int(len(candidate_pool)),
             "final_span_count": int(len(normalized_final_spans)),
             "raw_verdict_span_count": int(len(normalized_raw_spans)),
