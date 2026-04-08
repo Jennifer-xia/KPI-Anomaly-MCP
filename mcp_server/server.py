@@ -84,10 +84,10 @@ class MatrixProfileConfig(BaseModel):
         description="Maximum number of compact discord subsequences to keep from the current window. Strictly locked to 1."
     )
     score_threshold: float = Field(
-        default=4.0,
-        ge=4.0,
-        le=4.0,
-        description="Robust discord-score threshold. Strictly locked to 4.0."
+        default=3.8,
+        ge=3.8,
+        le=3.8,
+        description="Robust discord-score threshold. Strictly locked to 3.8."
     )
     min_event_points: int = Field(
         default=4,

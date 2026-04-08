@@ -1466,7 +1466,7 @@ def _build_top_point_fragment_candidate(
         return None
     if not (0 <= anchor_idx < int(window_points)):
         return None
-    if tool_name == "detect_matrix_profile" and (anchor_idx < 3 or anchor_idx > int(window_points) - 4):
+    if tool_name == "detect_matrix_profile" and (anchor_idx < 2 or anchor_idx > int(window_points) - 3):
         return None
     if (tool_name, anchor_idx) in existing_anchor_keys:
         return None
@@ -1496,17 +1496,17 @@ def _build_top_point_fragment_candidate(
         score_value = float(score_value)
     except Exception:
         return None
-    min_score = 10.0 if tool_name == "detect_zscore" else 6.5
+    min_score = 10.0 if tool_name == "detect_zscore" else 6.0
     if abs(float(score_value)) < min_score:
         return None
 
     diff_scale = _estimate_observed_diff_scale(values, observed)
-    hard_jump = max(4.0 * diff_scale, 400.0) if tool_name == "detect_zscore" else max(4.0 * diff_scale, 320.0)
+    hard_jump = max(4.0 * diff_scale, 400.0) if tool_name == "detect_zscore" else max(3.75 * diff_scale, 300.0)
     baseline = _estimate_local_observed_baseline(values, observed, anchor_idx)
     if baseline is None:
         return None
     anchor_deviation = abs(float(values[anchor_idx]) - float(baseline))
-    deviation_floor = max(5.0 * diff_scale, 600.0) if tool_name == "detect_zscore" else max(4.5 * diff_scale, 450.0)
+    deviation_floor = max(5.0 * diff_scale, 600.0) if tool_name == "detect_zscore" else max(4.25 * diff_scale, 360.0)
     if anchor_deviation < deviation_floor:
         return None
 
@@ -1545,7 +1545,7 @@ def _build_top_point_fragment_candidate(
         return None
 
     observed_support_count = _count_observed_points_between(observed, span[0], span[1])
-    max_support_points = 4 if tool_name == "detect_zscore" else 5
+    max_support_points = 4 if tool_name == "detect_zscore" else 6
     if observed_support_count < 3 or observed_support_count > max_support_points:
         return None
 
@@ -2448,7 +2448,7 @@ def _normalize_detect_ruptures_verdict_semantics(
                 item["regime_side"] = "event_segment"
             left_delta = abs(int(reported_span[0]) - int(anchor_span[0]))
             right_delta = abs(int(reported_span[1]) - int(anchor_span[1]))
-            if left_delta > 4 or right_delta > 4:
+            if left_delta > 2 or right_delta > 2:
                 item["reported_span"] = [int(anchor_span[0]), int(anchor_span[1])]
                 _replace_final_span(reported_span, anchor_span)
                 reported_span = [int(anchor_span[0]), int(anchor_span[1])]
@@ -2499,7 +2499,7 @@ def _normalize_detect_ruptures_verdict_semantics(
                 continue
             left_delta = abs(int(reported_span[0]) - int(anchor_span[0]))
             right_delta = abs(int(reported_span[1]) - int(anchor_span[1]))
-            if left_delta > 4 or right_delta > 4:
+            if left_delta > 2 or right_delta > 2:
                 item["reported_span"] = [int(anchor_span[0]), int(anchor_span[1])]
                 _replace_final_span(reported_span, anchor_span)
                 warnings.append(
@@ -2532,6 +2532,31 @@ def _apply_secondary_review_recommendation(
     candidate_records: List[Dict[str, Any]],
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> Tuple[List[List[int]], List[Dict[str, Any]], Dict[str, Any]]:
+    def _coerce_detect_ruptures_target_span(
+        candidate: Optional[Dict[str, Any]],
+        target_span: Optional[List[int]],
+    ) -> Optional[List[int]]:
+        if target_span is None or candidate is None or not isinstance(candidate, dict):
+            return target_span
+        anchor_source_tool = str(candidate.get("anchor_source_tool", "") or "").strip()
+        if anchor_source_tool != "detect_ruptures":
+            return target_span
+        anchor_span = candidate.get("anchor_span")
+        if not (isinstance(anchor_span, list) and len(anchor_span) >= 2):
+            return target_span
+        basis_type = str(candidate.get("basis_type", "") or "").strip()
+        regime_side = str(candidate.get("regime_side", "") or "").strip()
+        left_delta = abs(int(target_span[0]) - int(anchor_span[0]))
+        right_delta = abs(int(target_span[1]) - int(anchor_span[1]))
+        if basis_type == "direct_evidence":
+            if left_delta > 0 or right_delta > 0:
+                return [int(anchor_span[0]), int(anchor_span[1])]
+            return [int(target_span[0]), int(target_span[1])]
+        if basis_type == "regime_fragment_restoration" and regime_side == "event_segment":
+            if left_delta > 2 or right_delta > 2:
+                return [int(anchor_span[0]), int(anchor_span[1])]
+        return [int(target_span[0]), int(target_span[1])]
+
     def _remove_span_and_decision(
         spans_in: List[List[int]],
         decisions_in: List[Dict[str, Any]],
@@ -2691,6 +2716,7 @@ def _apply_secondary_review_recommendation(
                 continue
             selected_candidate = item
             break
+    recommended_span = _coerce_detect_ruptures_target_span(selected_candidate, recommended_span)
 
     adjusted_spans = copy.deepcopy(before_spans)
     adjusted_decisions = copy.deepcopy(before_decisions)

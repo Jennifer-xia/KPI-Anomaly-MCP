@@ -138,7 +138,7 @@ def detect_matrix_profile(
     cfg = dict(config or {})
     window_size_points = int(cfg.get("window_size_points", 12))
     max_discords = int(cfg.get("max_discords", 1))
-    score_threshold = float(cfg.get("score_threshold", 4.0))
+    score_threshold = float(cfg.get("score_threshold", 3.8))
     min_event_points = int(cfg.get("min_event_points", 4))
     max_event_span_points = int(cfg.get("max_event_span_points", 12))
     exclusion_zone_ratio = float(cfg.get("exclusion_zone_ratio", 0.5))
@@ -187,7 +187,7 @@ def detect_matrix_profile(
             continue
         edge_distance = int(min(int(start), max(0, T - int(end))))
         # Boundary subsequences are too brittle to treat as formal compact alarms in this first rollout.
-        if edge_distance < 3:
+        if edge_distance < 2:
             continue
         top_t = _pick_top_point(series, int(start), int(end))
         local_score = float(score_profile[int(start)])
