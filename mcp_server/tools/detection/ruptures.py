@@ -134,6 +134,8 @@ def detect_ruptures(
     max_change_points = int(cfg.get("max_change_points", 2))
     jump = int(cfg.get("jump", 1))
     penalty = float(cfg.get("penalty", 8.0))
+    max_event_span_points = int(cfg.get("max_event_span_points", 16))
+    min_event_anchor_points = int(cfg.get("min_event_anchor_points", 6))
 
     X_mat = _to_2d(X)
     T, N = X_mat.shape
@@ -199,15 +201,34 @@ def detect_ruptures(
         top_offset = int(np.argmax(np.abs(seg_values - left_mean)))
         top_t = int(event_start + top_offset)
         event_type = "square" if (event_end - event_start) >= 6 else "drift"
+        full_segment_start = int(event_start)
+        full_segment_end = int(event_end)
+        segment_len = int(full_segment_end - full_segment_start)
+        anchor_len = int(
+            min(
+                max(int(min_event_anchor_points), int(min_segment_points) + 2),
+                max(int(max_event_span_points), int(min_event_anchor_points)),
+                max(segment_len, 1),
+            )
+        )
+        if segment_len <= int(max_event_span_points):
+            anchor_start = int(full_segment_start)
+            anchor_end = int(full_segment_end)
+        else:
+            anchor_start = int(max(full_segment_start, min(int(top_t) - 2, full_segment_end - anchor_len)))
+            anchor_end = int(min(full_segment_end, anchor_start + anchor_len))
+            if (anchor_end - anchor_start) < int(min_event_anchor_points):
+                anchor_start = int(full_segment_start)
+                anchor_end = int(min(full_segment_end, anchor_start + max(int(min_event_anchor_points), anchor_len)))
         events.append(
             {
                 "event_id": f"ruptures-{idx}",
                 "detector": "detect_ruptures",
                 "event_type": event_type,
                 "score": local_score,
-                "span": {"start": int(event_start), "end": int(event_end)},
-                "ts_start": _timestamp_at(timestamps_ms, event_start),
-                "ts_end": _timestamp_at(timestamps_ms, event_end - 1),
+                "span": {"start": int(anchor_start), "end": int(anchor_end)},
+                "ts_start": _timestamp_at(timestamps_ms, anchor_start),
+                "ts_end": _timestamp_at(timestamps_ms, anchor_end - 1),
                 "top_point": {
                     "t_index": int(top_t),
                     "dim_index": 0,
@@ -217,12 +238,16 @@ def detect_ruptures(
                     "z_point_max": float(local_score),
                 },
                 "details": {
-                    "segment_length_points": int(event_end - event_start),
+                    "segment_length_points": int(segment_len),
+                    "anchor_segment_start": int(anchor_start),
+                    "anchor_segment_end": int(anchor_end),
+                    "full_segment_start": int(full_segment_start),
+                    "full_segment_end": int(full_segment_end),
                     "changepoint_index": int(cp),
                     "left_segment_start": int(left_bound),
-                    "left_segment_end": int(event_start),
-                    "right_segment_start": int(event_start),
-                    "right_segment_end": int(event_end),
+                    "left_segment_end": int(full_segment_start),
+                    "right_segment_start": int(full_segment_start),
+                    "right_segment_end": int(full_segment_end),
                     "left_mean": float(left_mean),
                     "right_mean": float(right_mean),
                     "delta": float(delta),

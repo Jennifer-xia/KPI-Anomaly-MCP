@@ -16,7 +16,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
   - Preprocessing is NOT your decision. The series you see is already the client-owned detector-ready analysis view.
   - If the signal shows local spikes or bursty outliers: use `detect_zscore`.
   - If the signal shows abrupt level shifts, plateaus, or sustained regime breaks where you need a detector-backed segment anchor: prefer `detect_ruptures`.
-  - Treat `detect_ruptures` output as detector-backed segment evidence. It is best suited to anchor `post_change` or `event_segment` reporting, not to justify an arbitrary free-form direct-evidence span.
+  - Treat `detect_ruptures` output as detector-backed compact segment evidence. It is best suited to anchor `post_change` or `event_segment` reporting, not to justify an arbitrary free-form direct-evidence span or an entire long regime by default.
   - If the signal shows one clear local level shift or plateau without needing richer segmentation: use `detect_mean_shift`.
   - If the signal shows strong autocorrelation and possible temporal-dynamics breakage: use `detect_ar`.
   - If the signal shows complex pattern destruction: use `detect_sr`.
@@ -45,7 +45,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - `top_point_reconstruction`
    - `regime_fragment_restoration`
 9. `direct_evidence` is reserved for detector-backed event spans only. If a detector returns half-open event spans `[start, end)`, convert them to closed intervals `[start, end - 1]` and reuse those exact event boundaries for `evidence_spans` and `direct_evidence` reported spans. Do not invent extra direct-evidence spike spans from visible morphology, top_point exceedances, or general window abnormality.
-10. For `detect_ruptures`, only an exact detector-returned event span may be reported as `direct_evidence`. If you report only part of a ruptures segment, or a compact fragment inside a longer ruptures segment, that fragment must be expressed as `regime_fragment_restoration` with the detector event span carried in `anchor_span`.
+10. For `detect_ruptures`, only an exact detector-returned event span may be reported as `direct_evidence`. If you report only part of a ruptures segment, or a compact fragment inside a longer ruptures segment, that fragment must be expressed as `regime_fragment_restoration` with the detector event span carried in `anchor_span`. Do not expand a compact ruptures anchor into a near-full-window direct-evidence span.
 11. `top_point_reconstruction` is reserved for short outlier-style fragments anchored to an extreme detector top_point. Do not use `top_point_reconstruction` to describe a restored regime-fragment candidate or a sustained level-shift segment.
 12. If you restore a detector-backed latent regime candidate, use `basis_type = regime_fragment_restoration`. When applicable, also provide `regime_side` as one of `pre_change`, `post_change`, or `event_segment`.
 13. If both `pre_change` and `post_change` latent regime-fragment candidates exist around the same detector change anchor, prefer the side that looks more like the anomaly body. For ruptures, mean-shift, AR, and Prophet style regime detectors, default to `post_change` unless the `pre_change` side is clearly more abnormal.

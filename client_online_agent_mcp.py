@@ -2321,6 +2321,18 @@ def _normalize_detect_ruptures_verdict_semantics(
             continue
         anchor_span = item.get("anchor_span")
         if not (isinstance(anchor_span, list) and len(anchor_span) >= 2):
+            semantic_anchor_record = _lookup_event_record_by_semantic_anchor(
+                evidence_catalog,
+                reported_span,
+                supporting_tools=supporting_tools,
+                anchor_top_point=anchor_top_point,
+            )
+            if isinstance(semantic_anchor_record, dict):
+                record_span = semantic_anchor_record.get("span")
+                if isinstance(record_span, list) and len(record_span) >= 2:
+                    anchor_span = [int(record_span[0]), int(record_span[1])]
+                    item["anchor_span"] = [int(record_span[0]), int(record_span[1])]
+        if not (isinstance(anchor_span, list) and len(anchor_span) >= 2):
             warnings.append(
                 f"detect_ruptures direct_evidence reported_span {reported_span} has no exact event anchor and no anchor_span for coercion"
             )

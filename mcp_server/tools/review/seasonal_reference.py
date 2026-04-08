@@ -589,6 +589,35 @@ def _candidate_review_against_reference(
                 "additional structural support."
             )
 
+    if (
+        candidate_basis_type == "direct_evidence"
+        and anchor_source_tool == "detect_ruptures"
+        and candidate_span_width > 18
+    ):
+        if not (
+            peak_deviation >= 4.5
+            and local_prominence >= 7.0
+            and candidate_vs_outside_shift >= 1.5
+            and candidate_span_width <= 24
+            and edge_distance >= 2
+        ):
+            review_vote = "uncertain" if review_vote == "support" else review_vote
+            reason = (
+                "Wide detect_ruptures direct-evidence span is too broad to keep as a final alarm without stronger "
+                "local support. Prefer a compact detector-backed anchor fragment instead."
+            )
+
+    if (
+        candidate_basis_type == "direct_evidence"
+        and anchor_source_tool == "detect_ruptures"
+        and candidate_span_width >= 32
+    ):
+        review_vote = "reject"
+        reason = (
+            "Direct-evidence span from detect_ruptures is too wide for final reporting. Long regime coverage should "
+            "be represented through a compact restored anchor, not a near-full-window direct span."
+        )
+
     if candidate_type == "suppressed_formal_span" and review_vote == "support":
         if not (
             peak_deviation >= 3.25

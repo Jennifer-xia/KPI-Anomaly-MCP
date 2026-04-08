@@ -483,9 +483,10 @@ def detect_ruptures(
     [PHASE 3: DETECTION] Change-point / segment detector for sustained anomalies.
     Prefer this when the window shows level shifts, plateaus, or a longer regime break where the LLM needs a
     detector-backed post-change or event-segment anchor instead of only a short spike.
-    Treat the returned event spans as detector-backed segment anchors. Reuse an exact returned event span as
-    `direct_evidence` only when the final reported span keeps those same boundaries. If you report only part of a
-    ruptures segment, it should be framed as `regime_fragment_restoration` anchored by the returned event span.
+    Treat the returned event spans as detector-backed compact segment anchors, not as permission to report the entire
+    longer regime by default. Reuse an exact returned event span as `direct_evidence` only when the final reported span
+    keeps those same boundaries. If you report only part of a longer ruptures regime, it should be framed as
+    `regime_fragment_restoration` anchored by the returned detector event span.
     Args:
         X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
             preprocessing to have resolved missing points first.
