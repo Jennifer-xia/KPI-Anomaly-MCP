@@ -138,12 +138,12 @@ FINAL_VERDICT_SCHEMA = {
                     },
                     "basis_type": {
                         "type": "string",
-                        "description": "One of: direct_evidence, shoulder_expansion, top_point_reconstruction, regime_fragment_restoration.",
+                        "description": "One of: direct_evidence, shoulder_expansion, top_point_reconstruction, regime_fragment_restoration. For detect_ruptures, use direct_evidence only when the reported span exactly reuses a detector event span; partial segment reuse should be regime_fragment_restoration.",
                     },
                     "anchor_span": {
                         "type": "array",
                         "items": {"type": "integer"},
-                        "description": "Dense closed interval [l, r] of the tool-supported core span used as the anchor.",
+                        "description": "Dense closed interval [l, r] of the tool-supported core span used as the anchor. When restoring only part of a detect_ruptures segment, anchor_span should carry the exact detector event span.",
                     },
                     "anchor_top_point": {
                         "type": "integer",
@@ -2239,6 +2239,7 @@ def _candidate_record_to_span_decision(
         anchor_top_point = int(anchor_top_point) if anchor_top_point is not None else None
     except Exception:
         anchor_top_point = None
+    anchor_source_tool = str(candidate_record.get("anchor_source_tool", "") or "").strip()
     supporting_tools = [
         str(tool_name)
         for tool_name in candidate_record.get("supporting_tools", [])
@@ -2250,6 +2251,18 @@ def _candidate_record_to_span_decision(
         regime_side = regime_side.strip() or None
     else:
         regime_side = None
+    uses_detect_ruptures = bool(
+        anchor_source_tool == "detect_ruptures" or any(tool_name == "detect_ruptures" for tool_name in supporting_tools)
+    )
+    if (
+        uses_detect_ruptures
+        and str(basis_type) == "direct_evidence"
+        and anchor_span is not None
+        and _span_key(anchor_span) != _span_key(reported_span)
+    ):
+        basis_type = "regime_fragment_restoration"
+        if regime_side not in {"pre_change", "post_change", "event_segment"}:
+            regime_side = "event_segment"
     combined_reason = review_summary.strip()
     if support_reason:
         combined_reason = f"{review_summary.strip()} Original anchor: {support_reason}".strip()
@@ -2264,6 +2277,90 @@ def _candidate_record_to_span_decision(
         "right_observed_extension": 0,
         "reason": combined_reason,
     }
+
+
+def _normalize_detect_ruptures_verdict_semantics(
+    *,
+    evidence_spans: List[List[int]],
+    span_decisions: List[Dict[str, Any]],
+    evidence_catalog: Dict[str, Any],
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Tuple[List[List[int]], List[Dict[str, Any]], List[str]]:
+    adjusted_evidence_spans = copy.deepcopy(evidence_spans)
+    adjusted_span_decisions = copy.deepcopy(span_decisions)
+    warnings: List[str] = []
+
+    for item in adjusted_span_decisions:
+        if not isinstance(item, dict):
+            continue
+        basis_type = str(item.get("basis_type", "") or "").strip()
+        if basis_type != "direct_evidence":
+            continue
+        reported_span = item.get("reported_span")
+        if not (isinstance(reported_span, list) and len(reported_span) >= 2):
+            continue
+        supporting_tools = [
+            str(tool_name).strip()
+            for tool_name in item.get("supporting_tools", [])
+            if isinstance(tool_name, str) and str(tool_name).strip()
+        ]
+        if "detect_ruptures" not in supporting_tools:
+            continue
+        anchor_top_point = item.get("anchor_top_point")
+        try:
+            anchor_top_point = int(anchor_top_point) if anchor_top_point is not None else None
+        except Exception:
+            anchor_top_point = None
+        exact_report_anchor = _lookup_event_record_by_exact_anchor(
+            evidence_catalog,
+            reported_span,
+            supporting_tools=supporting_tools,
+            anchor_top_point=anchor_top_point,
+        )
+        if exact_report_anchor is not None:
+            continue
+        anchor_span = item.get("anchor_span")
+        if not (isinstance(anchor_span, list) and len(anchor_span) >= 2):
+            warnings.append(
+                f"detect_ruptures direct_evidence reported_span {reported_span} has no exact event anchor and no anchor_span for coercion"
+            )
+            continue
+        exact_anchor_record = _lookup_event_record_by_exact_anchor(
+            evidence_catalog,
+            anchor_span,
+            supporting_tools=supporting_tools,
+            anchor_top_point=anchor_top_point,
+        )
+        if exact_anchor_record is None:
+            warnings.append(
+                f"detect_ruptures direct_evidence reported_span {reported_span} could not coerce because anchor_span {anchor_span} is not an exact detector event"
+            )
+            continue
+        item["basis_type"] = "regime_fragment_restoration"
+        if str(item.get("regime_side", "") or "").strip() not in {"pre_change", "post_change", "event_segment"}:
+            item["regime_side"] = "event_segment"
+        replaced = False
+        for idx, span in enumerate(adjusted_evidence_spans):
+            if _span_key(span) == _span_key(reported_span):
+                adjusted_evidence_spans[idx] = [int(anchor_span[0]), int(anchor_span[1])]
+                replaced = True
+        if not replaced and _span_key(anchor_span) not in {_span_key(span) for span in adjusted_evidence_spans}:
+            adjusted_evidence_spans.append([int(anchor_span[0]), int(anchor_span[1])])
+        warnings.append(
+            f"coerced detect_ruptures direct_evidence reported_span {reported_span} into regime_fragment_restoration anchored by {anchor_span}"
+        )
+
+    adjusted_evidence_spans, span_warnings = _normalize_predicted_spans_no_merge(
+        adjusted_evidence_spans,
+        window_points=window_points,
+    )
+    warnings.extend([f"detect_ruptures_semantics: {w}" for w in span_warnings])
+    adjusted_span_decisions, decision_warnings = _normalize_span_decisions(
+        adjusted_span_decisions,
+        window_points=window_points,
+    )
+    warnings.extend([f"detect_ruptures_semantics: {w}" for w in decision_warnings])
+    return adjusted_evidence_spans, adjusted_span_decisions, warnings
 
 
 def _apply_secondary_review_recommendation(
@@ -2936,6 +3033,14 @@ def _validate_llm_span_alignment(
     warnings.extend([f"suppressed_evidence_spans: {w}" for w in suppressed_warnings])
     warnings.extend([f"anomalous_spans: {w}" for w in final_warnings])
     warnings.extend([f"span_decisions: {w}" for w in decision_warnings])
+
+    evidence_spans, span_decisions, detect_ruptures_semantic_warnings = _normalize_detect_ruptures_verdict_semantics(
+        evidence_spans=evidence_spans,
+        span_decisions=span_decisions,
+        evidence_catalog=catalog,
+        window_points=window_points,
+    )
+    warnings.extend(detect_ruptures_semantic_warnings)
 
     allowed_basis_types = {
         "direct_evidence",
