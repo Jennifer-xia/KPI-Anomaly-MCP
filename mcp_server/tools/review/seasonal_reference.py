@@ -576,6 +576,13 @@ def _candidate_review_against_reference(
                 and local_prominence >= 10.0
                 and candidate_vs_outside_shift >= 3.0
             )
+            or (
+                anchor_source_tool == "detect_matrix_profile"
+                and candidate_span_width <= 6
+                and peak_deviation >= 4.5
+                and local_prominence >= 7.5
+                and candidate_vs_outside_shift >= 2.2
+            )
         )
     ):
         review_vote = "support"
@@ -616,6 +623,35 @@ def _candidate_review_against_reference(
         reason = (
             "Direct-evidence span from detect_ruptures is too wide for final reporting. Long regime coverage should "
             "be represented through a compact restored anchor, not a near-full-window direct span."
+        )
+
+    if (
+        candidate_basis_type == "direct_evidence"
+        and anchor_source_tool == "detect_matrix_profile"
+        and candidate_span_width > 18
+    ):
+        if not (
+            peak_deviation >= 4.0
+            and local_prominence >= 6.0
+            and candidate_vs_outside_shift >= 1.8
+            and candidate_span_width <= 20
+            and edge_distance >= 1
+        ):
+            review_vote = "uncertain" if review_vote == "support" else review_vote
+            reason = (
+                "Wide detect_matrix_profile direct-evidence span is too broad for a compact subsequence alarm without "
+                "stronger local support."
+            )
+
+    if (
+        candidate_basis_type == "direct_evidence"
+        and anchor_source_tool == "detect_matrix_profile"
+        and candidate_span_width >= 24
+    ):
+        review_vote = "reject"
+        reason = (
+            "Direct-evidence span from detect_matrix_profile is too wide for final reporting. This detector should "
+            "contribute compact subsequence anchors, not long-window alarms."
         )
 
     if candidate_type == "suppressed_formal_span" and review_vote == "support":
@@ -951,6 +987,13 @@ def _recommend_from_reviews(
     def _meets_pure_latent_restore_bar(item: CandidateReview) -> bool:
         candidate_type = str(item.get("candidate_type", "") or "")
         if candidate_type == "top_point_fragment_candidate":
+            if str(item.get("anchor_source_tool", "") or "") == "detect_matrix_profile":
+                return bool(
+                    int(item.get("candidate_span_width") or 0) <= 6
+                    and _safe_float(item.get("peak_deviation_vs_reference")) >= 4.5
+                    and _safe_float(item.get("local_prominence")) >= 7.5
+                    and _safe_float(item.get("candidate_vs_outside_shift")) >= 2.2
+                )
             return bool(
                 int(item.get("candidate_span_width") or 0) <= 4
                 and _safe_float(item.get("peak_deviation_vs_reference")) >= 6.0

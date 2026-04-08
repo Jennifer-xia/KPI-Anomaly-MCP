@@ -70,6 +70,44 @@ class SRConfig(BaseModel):
         description="HARD RULE: Strictly locked to 3."
     )
 
+class MatrixProfileConfig(BaseModel):
+    window_size_points: int = Field(
+        default=12,
+        ge=4,
+        le=24,
+        description="Subsequence window size used by the matrix-profile detector."
+    )
+    max_discords: int = Field(
+        default=2,
+        ge=1,
+        le=5,
+        description="Maximum number of compact discord subsequences to keep from the current window."
+    )
+    score_threshold: float = Field(
+        default=3.0,
+        ge=3.0,
+        le=3.0,
+        description="Robust discord-score threshold. Strictly locked to 3.0."
+    )
+    min_event_points: int = Field(
+        default=4,
+        ge=4,
+        le=8,
+        description="Minimum subsequence length required for a detector-backed anomaly span."
+    )
+    max_event_span_points: int = Field(
+        default=16,
+        ge=6,
+        le=24,
+        description="Maximum compact event span length returned to the main reasoning chain."
+    )
+    exclusion_zone_ratio: float = Field(
+        default=0.5,
+        ge=0.25,
+        le=1.0,
+        description="Trivial-match exclusion-zone ratio relative to the subsequence window size."
+    )
+
 class ARConfig(BaseModel):
     p: int = Field(
         default=3,
@@ -238,6 +276,10 @@ _DETECT_MEAN_SHIFT = _resolve_callable(
 _DETECT_SR = _resolve_callable(
     "mcp_server.tools.detection.sr",
     ["detect_sr"],
+)
+_DETECT_MATRIX_PROFILE = _resolve_callable(
+    "mcp_server.tools.detection.matrix_profile",
+    ["detect_matrix_profile"],
 )
 _DETECT_AR = _resolve_callable(
     "mcp_server.tools.detection.ar",
@@ -441,6 +483,36 @@ def detect_sr(
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
         _DETECT_SR,
+        base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
+        config=cfg_dict,
+    )
+    return _to_dict_result(out)
+
+
+@mcp.tool(name="detect_matrix_profile")
+def detect_matrix_profile(
+    X: MatrixInput,
+    timestamps_ms: Optional[List[int]] = None,
+    config: Optional[MatrixProfileConfig] = None,
+) -> Dict[str, Any]:
+    """
+    [PHASE 3: DETECTION] Matrix Profile compact subsequence-anomaly detector.
+    Prefer this when the window shows a short abnormal subsequence, local shape destruction, or a discord-like
+    compact anomaly that should produce a tight detector-backed event span.
+    Treat the returned event spans as compact local evidence anchors. They are suitable for exact
+    `direct_evidence` reuse when the final reported span keeps the same boundaries, but they should not be expanded
+    into long regime-wide alarms by default.
+    Args:
+        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
+            preprocessing to have resolved missing points first.
+        timestamps_ms: Optional timestamps.
+        config: Configuration containing subsequence window size and discord controls.
+    Returns:
+        JSON object complying with DetectionResultBase protocol, including 'events' array.
+    """
+    cfg_dict = config.model_dump(exclude_unset=True) if config else {}
+    out = _call_adaptively(
+        _DETECT_MATRIX_PROFILE,
         base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
         config=cfg_dict,
     )

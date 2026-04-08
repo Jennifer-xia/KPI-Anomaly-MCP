@@ -1407,7 +1407,7 @@ def _build_top_point_fragment_candidate(
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> Optional[Dict[str, Any]]:
     tool_name = str(top_point_record.get("tool_name", "") or "")
-    if tool_name not in {"detect_zscore"}:
+    if tool_name not in {"detect_zscore", "detect_matrix_profile"}:
         return None
     try:
         anchor_idx = int(top_point_record.get("t_index"))
@@ -1443,16 +1443,18 @@ def _build_top_point_fragment_candidate(
         score_value = float(score_value)
     except Exception:
         return None
-    if abs(float(score_value)) < 10.0:
+    min_score = 10.0 if tool_name == "detect_zscore" else 4.5
+    if abs(float(score_value)) < min_score:
         return None
 
     diff_scale = _estimate_observed_diff_scale(values, observed)
-    hard_jump = max(4.0 * diff_scale, 400.0)
+    hard_jump = max(4.0 * diff_scale, 400.0) if tool_name == "detect_zscore" else max(2.5 * diff_scale, 180.0)
     baseline = _estimate_local_observed_baseline(values, observed, anchor_idx)
     if baseline is None:
         return None
     anchor_deviation = abs(float(values[anchor_idx]) - float(baseline))
-    if anchor_deviation < max(5.0 * diff_scale, 600.0):
+    deviation_floor = max(5.0 * diff_scale, 600.0) if tool_name == "detect_zscore" else max(3.0 * diff_scale, 220.0)
+    if anchor_deviation < deviation_floor:
         return None
 
     prev_idx = _previous_observed_index(observed, anchor_idx - 1)
@@ -1490,7 +1492,8 @@ def _build_top_point_fragment_candidate(
         return None
 
     observed_support_count = _count_observed_points_between(observed, span[0], span[1])
-    if observed_support_count < 3 or observed_support_count > 4:
+    max_support_points = 4 if tool_name == "detect_zscore" else 6
+    if observed_support_count < 3 or observed_support_count > max_support_points:
         return None
 
     return _make_candidate_record(
@@ -3964,6 +3967,7 @@ class QwenMCPAgentRunner:
                 else:
                     allowed_names = {
                         "detect_zscore",
+                        "detect_matrix_profile",
                         "detect_mean_shift",
                         "detect_ruptures",
                         "detect_sr",
