@@ -642,7 +642,7 @@ def review_seasonal_reference(
     config: Optional[SeasonalReviewConfig] = None,
 ) -> SeasonalReferenceReviewResult:
     """
-    [PHASE 5: SEASONAL REFERENCE REVIEW] Reviews the current window against a fixed same-KPI reference day.
+    [PHASE 4: SEASONAL REFERENCE REVIEW] Reviews the current window against a fixed same-KPI reference day.
     Use this tool after first-stage detector/classifier evidence has been gathered and before the final verdict.
     Args:
         candidate_records: Structured first-stage candidate pool records. Client-owned and injected automatically.

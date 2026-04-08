@@ -100,6 +100,7 @@ Detector tools may return half-open spans `[start, end)`. If you reuse them, con
 Semantic rule:
 - `evidence_spans`: tool-supported core spans that directly anchor one or more final reported spans.
 - `suppressed_evidence_spans`: tool-supported spans that you intentionally decided NOT to report after reviewing the detector-ready analysis series.
+- For `detect_ruptures`, if you suppress a detector-backed segment, prefer the exact detector event span in `suppressed_evidence_spans` rather than a rewritten partial fragment.
 - Do not put a suppressed span into `evidence_spans` if `anomalous_spans` is empty.
 - If you suppress a boundary span, move it into `suppressed_evidence_spans` and explain why it was not reliable enough for formal reporting.
 - If you use top-point reconstruction, keep `evidence_spans` empty unless a detector actually returned a formal event span.

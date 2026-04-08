@@ -130,6 +130,7 @@ class CandidateReview(TypedDict, total=False):
     volatility_ratio: Optional[float]
     local_prominence: Optional[float]
     high_volatility_guard_applied: bool
+    reason_codes: List[str]
     review_vote: ReviewVote
     reason: str
 

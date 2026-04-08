@@ -882,6 +882,16 @@ def _candidate_review_against_reference(
                 "background burst scale for confident event reporting."
             )
 
+    reason_codes: List[str] = [f"vote:{review_vote}"]
+    if review_group:
+        reason_codes.append(f"group:{review_group}")
+    if anchor_source_tool:
+        reason_codes.append(f"tool:{anchor_source_tool}")
+    if candidate_basis_type:
+        reason_codes.append(f"basis:{candidate_basis_type}")
+    if high_volatility_guard_applied:
+        reason_codes.append("guard:high_volatility")
+
     return {
         "candidate_id": candidate_record.get("candidate_id", ""),
         "candidate_type": candidate_type,
@@ -906,6 +916,7 @@ def _candidate_review_against_reference(
         "volatility_ratio": float(volatility_ratio),
         "local_prominence": float(local_prominence),
         "high_volatility_guard_applied": bool(high_volatility_guard_applied),
+        "reason_codes": reason_codes,
         "review_vote": review_vote,
         "reason": reason,
     }

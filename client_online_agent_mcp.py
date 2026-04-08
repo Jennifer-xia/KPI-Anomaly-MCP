@@ -1387,6 +1387,90 @@ def _lookup_nearest_event_record_by_tool_span(
     return best_record
 
 
+def _resolve_detect_ruptures_exact_anchor_record(
+    evidence_catalog: Dict[str, Any],
+    *,
+    reported_span: Optional[List[int]],
+    anchor_span: Optional[List[int]] = None,
+    supporting_tools: Optional[List[str]] = None,
+    anchor_top_point: Optional[int] = None,
+    max_gap_points: int = 8,
+) -> Optional[Dict[str, Any]]:
+    allowed_tools = [
+        str(tool_name).strip()
+        for tool_name in (supporting_tools or [])
+        if isinstance(tool_name, str) and str(tool_name).strip()
+    ]
+    if "detect_ruptures" not in allowed_tools:
+        allowed_tools.append("detect_ruptures")
+
+    probe_spans: List[List[int]] = []
+    for candidate_span in (anchor_span, reported_span):
+        if not (isinstance(candidate_span, list) and len(candidate_span) >= 2):
+            continue
+        normalized_candidate = [int(candidate_span[0]), int(candidate_span[1])]
+        if _span_key(normalized_candidate) not in {_span_key(span) for span in probe_spans}:
+            probe_spans.append(normalized_candidate)
+
+    if not probe_spans:
+        return None
+
+    for probe_span in probe_spans:
+        exact_record = _lookup_event_record_by_exact_anchor(
+            evidence_catalog,
+            probe_span,
+            supporting_tools=allowed_tools,
+            anchor_top_point=anchor_top_point,
+        )
+        if exact_record is not None:
+            return exact_record
+
+    for probe_span in probe_spans:
+        semantic_record = _lookup_event_record_by_semantic_anchor(
+            evidence_catalog,
+            probe_span,
+            supporting_tools=allowed_tools,
+            anchor_top_point=anchor_top_point,
+        )
+        if not isinstance(semantic_record, dict):
+            continue
+        semantic_span = semantic_record.get("span")
+        if not (isinstance(semantic_span, list) and len(semantic_span) >= 2):
+            continue
+        exact_record = _lookup_event_record_by_exact_anchor(
+            evidence_catalog,
+            [int(semantic_span[0]), int(semantic_span[1])],
+            supporting_tools=allowed_tools,
+            anchor_top_point=anchor_top_point,
+        )
+        if exact_record is not None:
+            return exact_record
+
+    for probe_span in probe_spans:
+        nearest_record = _lookup_nearest_event_record_by_tool_span(
+            evidence_catalog,
+            probe_span,
+            supporting_tools=allowed_tools,
+            anchor_top_point=anchor_top_point,
+            max_gap_points=max_gap_points,
+        )
+        if not isinstance(nearest_record, dict):
+            continue
+        nearest_span = nearest_record.get("span")
+        if not (isinstance(nearest_span, list) and len(nearest_span) >= 2):
+            continue
+        exact_record = _lookup_event_record_by_exact_anchor(
+            evidence_catalog,
+            [int(nearest_span[0]), int(nearest_span[1])],
+            supporting_tools=allowed_tools,
+            anchor_top_point=anchor_top_point,
+        )
+        if exact_record is not None:
+            return exact_record
+
+    return None
+
+
 def _lookup_top_point_record(
     evidence_catalog: Dict[str, Any],
     top_point_index: int,
@@ -2361,12 +2445,14 @@ def _candidate_record_to_span_decision(
 def _normalize_detect_ruptures_verdict_semantics(
     *,
     evidence_spans: List[List[int]],
+    suppressed_evidence_spans: List[List[int]],
     final_spans: List[List[int]],
     span_decisions: List[Dict[str, Any]],
     evidence_catalog: Dict[str, Any],
     window_points: int = DEFAULT_WINDOW_POINTS,
-) -> Tuple[List[List[int]], List[List[int]], List[Dict[str, Any]], List[str]]:
+) -> Tuple[List[List[int]], List[List[int]], List[List[int]], List[Dict[str, Any]], List[str]]:
     adjusted_evidence_spans = copy.deepcopy(evidence_spans)
+    adjusted_suppressed_evidence_spans = copy.deepcopy(suppressed_evidence_spans)
     adjusted_final_spans = copy.deepcopy(final_spans)
     adjusted_span_decisions = copy.deepcopy(span_decisions)
     warnings: List[str] = []
@@ -2415,51 +2501,19 @@ def _normalize_detect_ruptures_verdict_semantics(
             if exact_report_anchor is not None:
                 continue
 
-            exact_anchor_record = None
-            if isinstance(anchor_span, list) and len(anchor_span) >= 2:
-                exact_anchor_record = _lookup_event_record_by_exact_anchor(
-                    evidence_catalog,
-                    anchor_span,
-                    supporting_tools=supporting_tools,
-                    anchor_top_point=anchor_top_point,
-                )
-            if exact_anchor_record is None:
-                semantic_anchor_record = _lookup_event_record_by_semantic_anchor(
-                    evidence_catalog,
-                    anchor_span if isinstance(anchor_span, list) and len(anchor_span) >= 2 else reported_span,
-                    supporting_tools=supporting_tools,
-                    anchor_top_point=anchor_top_point,
-                )
-                if isinstance(semantic_anchor_record, dict):
-                    record_span = semantic_anchor_record.get("span")
-                    if isinstance(record_span, list) and len(record_span) >= 2:
-                        anchor_span = [int(record_span[0]), int(record_span[1])]
-                        item["anchor_span"] = [int(record_span[0]), int(record_span[1])]
-                        exact_anchor_record = _lookup_event_record_by_exact_anchor(
-                            evidence_catalog,
-                            anchor_span,
-                            supporting_tools=supporting_tools,
-                            anchor_top_point=anchor_top_point,
-                        )
-            if exact_anchor_record is None:
-                nearest_anchor_record = _lookup_nearest_event_record_by_tool_span(
-                    evidence_catalog,
-                    anchor_span if isinstance(anchor_span, list) and len(anchor_span) >= 2 else reported_span,
-                    supporting_tools=supporting_tools,
-                    anchor_top_point=anchor_top_point,
-                    max_gap_points=8,
-                )
-                if isinstance(nearest_anchor_record, dict):
-                    record_span = nearest_anchor_record.get("span")
-                    if isinstance(record_span, list) and len(record_span) >= 2:
-                        anchor_span = [int(record_span[0]), int(record_span[1])]
-                        item["anchor_span"] = [int(record_span[0]), int(record_span[1])]
-                        exact_anchor_record = _lookup_event_record_by_exact_anchor(
-                            evidence_catalog,
-                            anchor_span,
-                            supporting_tools=supporting_tools,
-                            anchor_top_point=anchor_top_point,
-                        )
+            exact_anchor_record = _resolve_detect_ruptures_exact_anchor_record(
+                evidence_catalog,
+                reported_span=reported_span,
+                anchor_span=anchor_span,
+                supporting_tools=supporting_tools,
+                anchor_top_point=anchor_top_point,
+                max_gap_points=8,
+            )
+            if isinstance(exact_anchor_record, dict):
+                record_span = exact_anchor_record.get("span")
+                if isinstance(record_span, list) and len(record_span) >= 2:
+                    anchor_span = [int(record_span[0]), int(record_span[1])]
+                    item["anchor_span"] = [int(record_span[0]), int(record_span[1])]
             if exact_anchor_record is None or not (isinstance(anchor_span, list) and len(anchor_span) >= 2):
                 warnings.append(
                     f"detect_ruptures direct_evidence reported_span {reported_span} has no exact event anchor for coercion"
@@ -2489,51 +2543,71 @@ def _normalize_detect_ruptures_verdict_semantics(
 
         if (
             basis_type == "regime_fragment_restoration"
-            and isinstance(anchor_span, list)
-            and len(anchor_span) >= 2
-            and str(item.get("regime_side", "") or "").strip() == "event_segment"
+            and "detect_ruptures" in supporting_tools
         ):
-            exact_anchor_record = _lookup_event_record_by_exact_anchor(
+            exact_anchor_record = _resolve_detect_ruptures_exact_anchor_record(
                 evidence_catalog,
-                anchor_span,
+                reported_span=reported_span,
+                anchor_span=anchor_span,
                 supporting_tools=supporting_tools,
                 anchor_top_point=anchor_top_point,
+                max_gap_points=8,
             )
-            if exact_anchor_record is None:
-                nearest_anchor_record = _lookup_nearest_event_record_by_tool_span(
-                    evidence_catalog,
-                    anchor_span,
-                    supporting_tools=supporting_tools,
-                    anchor_top_point=anchor_top_point,
-                    max_gap_points=8,
-                )
-                if isinstance(nearest_anchor_record, dict):
-                    record_span = nearest_anchor_record.get("span")
-                    if isinstance(record_span, list) and len(record_span) >= 2:
-                        anchor_span = [int(record_span[0]), int(record_span[1])]
-                        item["anchor_span"] = [int(record_span[0]), int(record_span[1])]
-                        exact_anchor_record = _lookup_event_record_by_exact_anchor(
-                            evidence_catalog,
-                            anchor_span,
-                            supporting_tools=supporting_tools,
-                            anchor_top_point=anchor_top_point,
-                        )
+            if isinstance(exact_anchor_record, dict):
+                record_span = exact_anchor_record.get("span")
+                if isinstance(record_span, list) and len(record_span) >= 2:
+                    anchor_span = [int(record_span[0]), int(record_span[1])]
+                    item["anchor_span"] = [int(record_span[0]), int(record_span[1])]
             if exact_anchor_record is None:
                 continue
+            regime_side = str(item.get("regime_side", "") or "").strip()
             left_delta = abs(int(reported_span[0]) - int(anchor_span[0]))
             right_delta = abs(int(reported_span[1]) - int(anchor_span[1]))
-            if left_delta > 2 or right_delta > 2:
-                item["reported_span"] = [int(anchor_span[0]), int(anchor_span[1])]
-                _replace_final_span(reported_span, anchor_span)
-                warnings.append(
-                    f"tightened detect_ruptures event_segment restoration {reported_span} back to exact anchor {anchor_span}"
-                )
+            if regime_side == "event_segment":
+                if left_delta > 1 or right_delta > 1:
+                    item["reported_span"] = [int(anchor_span[0]), int(anchor_span[1])]
+                    _replace_final_span(reported_span, anchor_span)
+                    warnings.append(
+                        f"tightened detect_ruptures event_segment restoration {reported_span} back to exact anchor {anchor_span}"
+                    )
+            elif anchor_span is None:
+                continue
+
+    for idx, span in enumerate(list(adjusted_suppressed_evidence_spans)):
+        if _lookup_event_record_by_exact_anchor(
+            evidence_catalog,
+            span,
+            supporting_tools=["detect_ruptures"],
+        ) is not None:
+            continue
+        exact_anchor_record = _resolve_detect_ruptures_exact_anchor_record(
+            evidence_catalog,
+            reported_span=span,
+            anchor_span=None,
+            supporting_tools=["detect_ruptures"],
+            anchor_top_point=None,
+            max_gap_points=3,
+        )
+        if not isinstance(exact_anchor_record, dict):
+            continue
+        record_span = exact_anchor_record.get("span")
+        if not (isinstance(record_span, list) and len(record_span) >= 2):
+            continue
+        adjusted_suppressed_evidence_spans[idx] = [int(record_span[0]), int(record_span[1])]
+        warnings.append(
+            f"coerced detect_ruptures suppressed_evidence_span {span} to exact anchor {[int(record_span[0]), int(record_span[1])]}"
+        )
 
     adjusted_evidence_spans, span_warnings = _normalize_predicted_spans_no_merge(
         adjusted_evidence_spans,
         window_points=window_points,
     )
     warnings.extend([f"detect_ruptures_semantics: {w}" for w in span_warnings])
+    adjusted_suppressed_evidence_spans, suppressed_warnings = _normalize_predicted_spans_no_merge(
+        adjusted_suppressed_evidence_spans,
+        window_points=window_points,
+    )
+    warnings.extend([f"detect_ruptures_semantics: {w}" for w in suppressed_warnings])
     adjusted_final_spans, final_warnings = _normalize_predicted_spans_no_merge(
         adjusted_final_spans,
         window_points=window_points,
@@ -2544,7 +2618,7 @@ def _normalize_detect_ruptures_verdict_semantics(
         window_points=window_points,
     )
     warnings.extend([f"detect_ruptures_semantics: {w}" for w in decision_warnings])
-    return adjusted_evidence_spans, adjusted_final_spans, adjusted_span_decisions, warnings
+    return adjusted_evidence_spans, adjusted_suppressed_evidence_spans, adjusted_final_spans, adjusted_span_decisions, warnings
 
 
 def _apply_secondary_review_recommendation(
@@ -2576,7 +2650,7 @@ def _apply_secondary_review_recommendation(
                 return [int(anchor_span[0]), int(anchor_span[1])]
             return [int(target_span[0]), int(target_span[1])]
         if basis_type == "regime_fragment_restoration" and regime_side == "event_segment":
-            if left_delta > 2 or right_delta > 2:
+            if left_delta > 1 or right_delta > 1:
                 return [int(anchor_span[0]), int(anchor_span[1])]
         return [int(target_span[0]), int(target_span[1])]
 
@@ -3244,8 +3318,9 @@ def _validate_llm_span_alignment(
     warnings.extend([f"anomalous_spans: {w}" for w in final_warnings])
     warnings.extend([f"span_decisions: {w}" for w in decision_warnings])
 
-    evidence_spans, final_spans, span_decisions, detect_ruptures_semantic_warnings = _normalize_detect_ruptures_verdict_semantics(
+    evidence_spans, suppressed_evidence_spans, final_spans, span_decisions, detect_ruptures_semantic_warnings = _normalize_detect_ruptures_verdict_semantics(
         evidence_spans=evidence_spans,
+        suppressed_evidence_spans=suppressed_evidence_spans,
         final_spans=final_spans,
         span_decisions=span_decisions,
         evidence_catalog=catalog,
@@ -3408,6 +3483,20 @@ def _validate_llm_span_alignment(
                 anchor_top_point=anchor_top_point,
             ) is not None:
                 anchored = True
+            if not anchored and "detect_ruptures" in supporting_tools:
+                resolved_anchor_record = _resolve_detect_ruptures_exact_anchor_record(
+                    catalog,
+                    reported_span=reported_span,
+                    anchor_span=anchor_span if isinstance(anchor_span, list) and len(anchor_span) >= 2 else None,
+                    supporting_tools=supporting_tools,
+                    anchor_top_point=anchor_top_point,
+                    max_gap_points=6,
+                )
+                if isinstance(resolved_anchor_record, dict):
+                    resolved_anchor_span = resolved_anchor_record.get("span")
+                    if isinstance(resolved_anchor_span, list) and len(resolved_anchor_span) >= 2:
+                        anchor_span = [int(resolved_anchor_span[0]), int(resolved_anchor_span[1])]
+                        anchored = True
             if not anchored and anchor_top_point is not None:
                 for top_point in catalog["top_points"]:
                     if not isinstance(top_point, dict):
@@ -3462,7 +3551,8 @@ def _validate_llm_span_alignment(
                         min(reported_span[1], anchor_span[1]) + 1,
                         max(reported_span[1], anchor_span[1]),
                     )
-                    if left_extension > 2 or right_extension > 2:
+                    allowed_extension = 1 if "detect_ruptures" in supporting_tools else 2
+                    if left_extension > allowed_extension or right_extension > allowed_extension:
                         errors.append(
                             f"event_segment regime_fragment_restoration reported_span {reported_span} extends too far beyond anchor_span {anchor_span}"
                         )
@@ -5086,7 +5176,13 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     {
                         "window_points": DEFAULT_WINDOW_POINTS,
                         "step_points": DEFAULT_WINDOW_POINTS,
-                        "max_turns": 6,
+                        # State machine contract:
+                        # 1) feature profiling
+                        # 2) first detector round
+                        # 3) conservative second detector round (optional/fallback)
+                        # 4) mandatory seasonal review
+                        # 5) final verdict
+                        "max_turns": 5,
                         "target_machine": kpi_id,
                         "target_dim": 0,
                         "target_dim_display": "value",
