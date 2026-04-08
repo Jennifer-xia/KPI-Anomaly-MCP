@@ -137,10 +137,10 @@ def detect_matrix_profile(
 ) -> Dict[str, Any]:
     cfg = dict(config or {})
     window_size_points = int(cfg.get("window_size_points", 12))
-    max_discords = int(cfg.get("max_discords", 2))
-    score_threshold = float(cfg.get("score_threshold", 3.0))
+    max_discords = int(cfg.get("max_discords", 1))
+    score_threshold = float(cfg.get("score_threshold", 4.0))
     min_event_points = int(cfg.get("min_event_points", 4))
-    max_event_span_points = int(cfg.get("max_event_span_points", 16))
+    max_event_span_points = int(cfg.get("max_event_span_points", 12))
     exclusion_zone_ratio = float(cfg.get("exclusion_zone_ratio", 0.5))
 
     X_mat = _to_2d(X)
@@ -185,6 +185,10 @@ def detect_matrix_profile(
         end = int(min(T, int(start) + int(span_len)))
         if (end - int(start)) < int(min_event_points):
             continue
+        edge_distance = int(min(int(start), max(0, T - int(end))))
+        # Boundary subsequences are too brittle to treat as formal compact alarms in this first rollout.
+        if edge_distance < 3:
+            continue
         top_t = _pick_top_point(series, int(start), int(end))
         local_score = float(score_profile[int(start)])
         if local_score < float(score_threshold):
@@ -210,6 +214,7 @@ def detect_matrix_profile(
                     "subsequence_start": int(start),
                     "subsequence_end": int(end),
                     "window_size_points": int(window_size_points),
+                    "edge_distance_points": int(edge_distance),
                     "nearest_neighbor_distance": (
                         float(raw_profile[int(start)]) if np.isfinite(raw_profile[int(start)]) else None
                     ),

@@ -78,16 +78,16 @@ class MatrixProfileConfig(BaseModel):
         description="Subsequence window size used by the matrix-profile detector."
     )
     max_discords: int = Field(
-        default=2,
+        default=1,
         ge=1,
-        le=5,
-        description="Maximum number of compact discord subsequences to keep from the current window."
+        le=1,
+        description="Maximum number of compact discord subsequences to keep from the current window. Strictly locked to 1."
     )
     score_threshold: float = Field(
-        default=3.0,
-        ge=3.0,
-        le=3.0,
-        description="Robust discord-score threshold. Strictly locked to 3.0."
+        default=4.0,
+        ge=4.0,
+        le=4.0,
+        description="Robust discord-score threshold. Strictly locked to 4.0."
     )
     min_event_points: int = Field(
         default=4,
@@ -96,10 +96,10 @@ class MatrixProfileConfig(BaseModel):
         description="Minimum subsequence length required for a detector-backed anomaly span."
     )
     max_event_span_points: int = Field(
-        default=16,
-        ge=6,
-        le=24,
-        description="Maximum compact event span length returned to the main reasoning chain."
+        default=12,
+        ge=12,
+        le=12,
+        description="Maximum compact event span length returned to the main reasoning chain. Strictly locked to 12."
     )
     exclusion_zone_ratio: float = Field(
         default=0.5,
@@ -501,7 +501,10 @@ def detect_matrix_profile(
     compact anomaly that should produce a tight detector-backed event span.
     Treat the returned event spans as compact local evidence anchors. They are suitable for exact
     `direct_evidence` reuse when the final reported span keeps the same boundaries, but they should not be expanded
-    into long regime-wide alarms by default.
+    into long regime-wide alarms by default. In sparse, zero-dominated, or purely high-volatility windows, this
+    detector should be treated as auxiliary local evidence rather than a default final alarm source. If the detector
+    produces multiple discord subsequences in one window, treat that as ambiguous local evidence, not as permission
+    to report multiple final alarms by default.
     Args:
         X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
             preprocessing to have resolved missing points first.

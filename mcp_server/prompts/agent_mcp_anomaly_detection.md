@@ -15,7 +15,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
 * **[Phase 2: Core Detection Routing]** Turn 2+.
   - Preprocessing is NOT your decision. The series you see is already the client-owned detector-ready analysis view.
   - If the signal shows local spikes or very short bursty outliers: use `detect_zscore`.
-  - If the signal shows a compact abnormal subsequence, local shape destruction, or discord-like local anomaly: prefer `detect_matrix_profile`.
+  - Use `detect_matrix_profile` only when the signal shows a clear compact abnormal subsequence, local shape destruction, or discord-like local anomaly that is not just an isolated spike, a flat-zero sparse window, or generic high-volatility clutter.
   - If the signal shows abrupt level shifts, plateaus, or sustained regime breaks where you need a detector-backed segment anchor: prefer `detect_ruptures`.
   - Treat `detect_ruptures` output as detector-backed compact segment evidence. It is best suited to anchor `post_change` or `event_segment` reporting, not to justify an arbitrary free-form direct-evidence span or an entire long regime by default.
   - If the signal shows one clear local level shift or plateau without needing richer segmentation: use `detect_mean_shift`.
@@ -47,7 +47,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - `regime_fragment_restoration`
 9. `direct_evidence` is reserved for detector-backed event spans only. If a detector returns half-open event spans `[start, end)`, convert them to closed intervals `[start, end - 1]` and reuse those exact event boundaries for `evidence_spans` and `direct_evidence` reported spans. Do not invent extra direct-evidence spike spans from visible morphology, top_point exceedances, or general window abnormality.
 10. For `detect_ruptures`, only an exact detector-returned event span may be reported as `direct_evidence`. If you report only part of a ruptures segment, or a compact fragment inside a longer ruptures segment, that fragment must be expressed as `regime_fragment_restoration` with the detector event span carried in `anchor_span`. Do not expand a compact ruptures anchor into a near-full-window direct-evidence span.
-11. For `detect_matrix_profile`, treat the returned event span as a compact subsequence-evidence anchor. Prefer exact reuse of that compact event span as `direct_evidence`; do not stretch it into a long regime-wide span by default.
+11. For `detect_matrix_profile`, treat the returned event span as compact subsequence-evidence only. Prefer exact reuse of that compact event span as `direct_evidence`; do not stretch it into a long regime-wide span by default, and do not treat repeated discord spans in the same window as automatically reportable final alarms.
 12. `top_point_reconstruction` is reserved for short outlier-style fragments anchored to an extreme detector top_point. Do not use `top_point_reconstruction` to describe a restored regime-fragment candidate or a sustained level-shift segment.
 13. If you restore a detector-backed latent regime candidate, use `basis_type = regime_fragment_restoration`. When applicable, also provide `regime_side` as one of `pre_change`, `post_change`, or `event_segment`.
 14. If both `pre_change` and `post_change` latent regime-fragment candidates exist around the same detector change anchor, prefer the side that looks more like the anomaly body. For ruptures, mean-shift, AR, and Prophet style regime detectors, default to `post_change` unless the `pre_change` side is clearly more abnormal.
@@ -60,7 +60,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - Then decide whether a kept evidence span should be shoulder-expanded.
    - Then, only if no formal evidence span exists, consider top-point reconstruction.
    - For `detect_ruptures`, only exact detector-returned event spans should stay `direct_evidence`. Compact fragments carved from a longer ruptures segment should be restored as `regime_fragment_restoration`, not rewritten as fresh direct evidence.
-   - For `detect_matrix_profile`, prefer the exact compact detector event span as `direct_evidence`. Do not inflate a compact discord subsequence into a long regime alarm.
+   - For `detect_matrix_profile`, prefer the exact compact detector event span as `direct_evidence` only when the local contrast is clearly strong. If several discord-like spans appear in the same window, default to caution rather than reporting all of them.
    - If a detector-backed latent regime fragment candidate is present, prefer regime-fragment restoration over inventing a long top-point reconstruction span.
    - If the current first-stage final result is just a weak short spike, but review supports a stronger detector-backed regime fragment candidate that better matches the event body, prefer the regime-fragment candidate instead of keeping the weaker spike final.
    - If review supports a detector-backed `event_segment` or `post_change` regime fragment candidate inside a sustained abnormal window, treat that candidate as a preferred event alarm anchor even if it only covers part of the longer abnormal regime.

@@ -578,15 +578,57 @@ def _candidate_review_against_reference(
             )
             or (
                 anchor_source_tool == "detect_matrix_profile"
-                and candidate_span_width <= 6
-                and peak_deviation >= 4.5
-                and local_prominence >= 7.5
-                and candidate_vs_outside_shift >= 2.2
+                and candidate_span_width <= 5
+                and peak_deviation >= 5.5
+                and local_prominence >= 9.0
+                and candidate_vs_outside_shift >= 2.8
             )
         )
     ):
         review_vote = "support"
         reason = "Latent top-point fragment candidate remains unusually deviant relative to the fixed reference window."
+
+    if candidate_basis_type == "direct_evidence" and anchor_source_tool == "detect_matrix_profile":
+        has_multiple_finals = int(candidate_pool_summary.get("candidate_count_final", 0) or 0) > 1
+        strong_local_subsequence = bool(
+            candidate_span_width <= 12
+            and edge_distance >= 2
+            and peak_deviation >= 4.0
+            and local_prominence >= 9.0
+            and candidate_vs_outside_shift >= 1.8
+            and (shape_similarity is None or shape_similarity <= 0.35)
+        )
+        exceptionally_strong_local_subsequence = bool(
+            candidate_span_width <= 10
+            and edge_distance >= 2
+            and peak_deviation >= 5.5
+            and local_prominence >= 12.0
+            and candidate_vs_outside_shift >= 3.0
+        )
+        if has_multiple_finals and not exceptionally_strong_local_subsequence:
+            review_vote = "uncertain" if review_vote == "support" else review_vote
+            reason = (
+                "Multiple matrix-profile subsequence alarms in one window are too ambiguous to keep as final alarms "
+                "without exceptionally strong local contrast."
+            )
+        elif not strong_local_subsequence:
+            if (
+                peak_deviation <= 2.25
+                or local_prominence < 6.0
+                or candidate_vs_outside_shift < 1.0
+                or edge_distance < 1
+            ):
+                review_vote = "reject"
+                reason = (
+                    "Compact matrix-profile subsequence is not sufficiently distinct from the window background or "
+                    "reference behavior to justify a final alarm."
+                )
+            elif review_vote == "support":
+                review_vote = "uncertain"
+                reason = (
+                    "Matrix-profile subsequence evidence is detector-backed but still too weak or too ambiguous to "
+                    "keep as a final alarm without stronger local contrast."
+                )
 
     if candidate_type == "raw_verdict_span" and review_vote == "support":
         if not (peak_deviation >= 8.0 and window_level_shift >= 4.0):
@@ -989,10 +1031,10 @@ def _recommend_from_reviews(
         if candidate_type == "top_point_fragment_candidate":
             if str(item.get("anchor_source_tool", "") or "") == "detect_matrix_profile":
                 return bool(
-                    int(item.get("candidate_span_width") or 0) <= 6
-                    and _safe_float(item.get("peak_deviation_vs_reference")) >= 4.5
-                    and _safe_float(item.get("local_prominence")) >= 7.5
-                    and _safe_float(item.get("candidate_vs_outside_shift")) >= 2.2
+                    int(item.get("candidate_span_width") or 0) <= 5
+                    and _safe_float(item.get("peak_deviation_vs_reference")) >= 5.5
+                    and _safe_float(item.get("local_prominence")) >= 9.0
+                    and _safe_float(item.get("candidate_vs_outside_shift")) >= 2.8
                 )
             return bool(
                 int(item.get("candidate_span_width") or 0) <= 4
