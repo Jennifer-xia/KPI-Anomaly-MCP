@@ -470,8 +470,9 @@ def detect_sr(
     config: Optional[SRConfig] = None,
 ) -> Dict[str, Any]:
     """
-    [PHASE 3: DETECTION] Spectral Residual (SOTA) Pattern Detector.
-    Highly effective for identifying structural pattern destruction or periodicity anomalies using Fourier Transforms.
+    [PHASE 3: DETECTION] Spectral Residual legacy fallback detector.
+    Use this only as a fallback when primary local-subsequence and sustained-anchor detectors do not fit the visible morphology.
+    Treat any returned span as exact detector-backed legacy evidence rather than as a preferred primary routing choice.
     Args:
         X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
             preprocessing to have resolved missing points first.
@@ -497,14 +498,10 @@ def detect_matrix_profile(
 ) -> Dict[str, Any]:
     """
     [PHASE 3: DETECTION] Matrix Profile compact subsequence-anomaly detector.
-    Prefer this when the window shows a short abnormal subsequence, local shape destruction, or a discord-like
-    compact anomaly that should produce a tight detector-backed event span.
-    Treat the returned event spans as compact local evidence anchors. They are suitable for exact
-    `direct_evidence` reuse when the final reported span keeps the same boundaries, but they should not be expanded
-    into long regime-wide alarms by default. In sparse, zero-dominated, or purely high-volatility windows, this
-    detector should be treated as auxiliary local evidence rather than a default final alarm source. If the detector
-    produces multiple discord subsequences in one window, treat that as ambiguous local evidence, not as permission
-    to report multiple final alarms by default.
+    Prefer this when the window shows one clear compact abnormal subsequence, local shape destruction, or a discord-like
+    local anomaly that should produce a tight detector-backed event span.
+    Treat the returned event spans as compact local evidence anchors. Exact reuse may justify `direct_evidence`,
+    but the detector is not meant to justify long regime-wide alarms by default.
     Args:
         X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
             preprocessing to have resolved missing points first.
@@ -529,8 +526,9 @@ def detect_ar(
     config: Optional[ARConfig] = None,
 ) -> Dict[str, Any]:
     """
-    [PHASE 3: DETECTION] AutoRegression (AR) temporal-break detector.
-    Prefer this when lag-1 autocorrelation is truly strong and the signal behaves like a smooth trend whose dynamics might break.
+    [PHASE 3: DETECTION] AutoRegression (AR) legacy temporal-break fallback.
+    Use this only as a fallback when strong autocorrelation breakage is suspected and primary sustained-anchor detectors
+    still do not explain the visible morphology well.
     Args:
         X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
             preprocessing to have resolved missing points first.
@@ -559,9 +557,8 @@ def detect_ruptures(
     Prefer this when the window shows level shifts, plateaus, or a longer regime break where the LLM needs a
     detector-backed post-change or event-segment anchor instead of only a short spike.
     Treat the returned event spans as detector-backed compact segment anchors, not as permission to report the entire
-    longer regime by default. Reuse an exact returned event span as `direct_evidence` only when the final reported span
-    keeps those same boundaries. If you report only part of a longer ruptures regime, it should be framed as
-    `regime_fragment_restoration` anchored by the returned detector event span.
+    longer regime by default. Exact returned event spans may remain `direct_evidence`; partial fragments should be
+    framed as `regime_fragment_restoration` anchored by the detector event span.
     Args:
         X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
             preprocessing to have resolved missing points first.

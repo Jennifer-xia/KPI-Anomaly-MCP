@@ -22,6 +22,12 @@ from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
 from mcp_server.config.runtime_defaults import DEFAULT_WINDOW_POINTS
+from mcp_server.tool_semantics import (
+    LEGACY_FALLBACK_DETECTORS,
+    PRIMARY_ROUTING_DETECTORS,
+    tool_prefers_regime_fragment,
+    tool_prefers_top_point_fragment,
+)
 from mcp_server.tools.preprocess.interpolate import pre_resample as _LOCAL_PRE_RESAMPLE
 
 PROMPT_PATH = Path(__file__).resolve().parent / "mcp_server" / "prompts" / "agent_mcp_anomaly_detection.md"
@@ -1447,6 +1453,23 @@ def _make_candidate_record(
     }
 
 
+def _build_detection_allowed_tool_names(
+    *,
+    turn_idx: int,
+    review_turn_idx: Optional[int],
+) -> set[str]:
+    """
+    Conservative detector routing policy.
+    - First detection round: primary routing detectors only.
+    - Later detection rounds before review: legacy fallbacks become available.
+    """
+    allowed_names = set(PRIMARY_ROUTING_DETECTORS)
+    if int(turn_idx) >= 2 and (review_turn_idx is None or int(turn_idx) < int(review_turn_idx)):
+        allowed_names.update(LEGACY_FALLBACK_DETECTORS)
+    allowed_names.add("classify_anomaly_event")
+    return allowed_names
+
+
 def _build_top_point_fragment_candidate(
     *,
     top_point_record: Dict[str, Any],
@@ -1458,7 +1481,7 @@ def _build_top_point_fragment_candidate(
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> Optional[Dict[str, Any]]:
     tool_name = str(top_point_record.get("tool_name", "") or "")
-    if tool_name not in {"detect_zscore", "detect_matrix_profile"}:
+    if not tool_prefers_top_point_fragment(tool_name):
         return None
     try:
         anchor_idx = int(top_point_record.get("t_index"))
@@ -1587,7 +1610,7 @@ def _build_regime_fragment_candidate(
     if not isinstance(event_record, dict):
         return None
     tool_name = str(event_record.get("tool_name", "") or "")
-    if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}:
+    if not tool_prefers_regime_fragment(tool_name):
         return None
     event_span = event_record.get("span")
     if not isinstance(event_span, list) or len(event_span) < 2:
@@ -1709,7 +1732,7 @@ def _build_window_body_candidate_from_top_point(
     if not isinstance(top_point_record, dict):
         return None
     tool_name = str(top_point_record.get("tool_name", "") or "")
-    if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}:
+    if not tool_prefers_regime_fragment(tool_name):
         return None
     try:
         anchor_idx = int(top_point_record.get("t_index"))
@@ -1877,7 +1900,7 @@ def _build_regime_fragment_candidates_from_top_point(
     if not isinstance(top_point_record, dict):
         return []
     tool_name = str(top_point_record.get("tool_name", "") or "")
-    if tool_name not in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}:
+    if not tool_prefers_regime_fragment(tool_name):
         return []
     try:
         anchor_idx = int(top_point_record.get("t_index"))
@@ -3397,7 +3420,7 @@ def _validate_llm_span_alignment(
                     tool_name = str(top_point.get("tool_name", "") or "")
                     if supporting_tools and tool_name not in supporting_tools:
                         continue
-                    if tool_name in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}:
+                    if tool_prefers_regime_fragment(tool_name):
                         anchored = True
                         break
             if not anchored:
@@ -4138,16 +4161,10 @@ class QwenMCPAgentRunner:
                         }
                     )
                 else:
-                    allowed_names = {
-                        "detect_zscore",
-                        "detect_matrix_profile",
-                        "detect_mean_shift",
-                        "detect_ruptures",
-                        "detect_sr",
-                        "detect_ar",
-                        "detect_prophet",
-                        "classify_anomaly_event",
-                    }
+                    allowed_names = _build_detection_allowed_tool_names(
+                        turn_idx=turn,
+                        review_turn_idx=review_turn_idx,
+                    )
                     if not enable_secondary_review:
                         allowed_names.add("submit_final_verdict")
                     current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]

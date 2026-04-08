@@ -20,6 +20,11 @@ from mcp_server.schemas.review import (
     CandidateReview,
     ReviewCandidateRecord,
 )
+from mcp_server.tool_semantics import (
+    get_tool_semantic,
+    tool_prefers_regime_fragment,
+    tool_is_sustained_anchor_detector,
+)
 from mcp_server.tools.preprocess.interpolate import pre_resample as _LOCAL_PRE_RESAMPLE
 
 
@@ -537,8 +542,9 @@ def _candidate_review_against_reference(
     event_body_like = bool(
         candidate_type == "regime_fragment_candidate"
         and regime_side in {"event_segment", "post_change"}
-        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}
+        and tool_prefers_regime_fragment(anchor_source_tool)
     )
+    review_group = (get_tool_semantic(anchor_source_tool) or {}).get("review_group")
     latent_only_window = bool(
         candidate_pool_summary.get("candidate_count_final", 0) == 0
         and candidate_pool_summary.get("candidate_count_raw", 0) == 0
@@ -799,7 +805,7 @@ def _candidate_review_against_reference(
         candidate_type == "regime_fragment_candidate"
         and regime_side == "event_segment"
         and review_vote == "uncertain"
-        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}
+        and tool_is_sustained_anchor_detector(anchor_source_tool)
         and observed_support_count >= 6
         and local_prominence >= 3.8
         and peak_deviation >= 1.0
@@ -817,7 +823,7 @@ def _candidate_review_against_reference(
         candidate_type == "regime_fragment_candidate"
         and regime_side == "post_change"
         and review_vote == "uncertain"
-        and anchor_source_tool in {"detect_mean_shift", "detect_ar", "detect_prophet", "detect_ruptures"}
+        and tool_is_sustained_anchor_detector(anchor_source_tool)
         and observed_support_count >= 5
         and local_prominence >= 3.4
         and peak_deviation >= 0.95
@@ -882,6 +888,7 @@ def _candidate_review_against_reference(
         "candidate_span": [left, right],
         "candidate_source": candidate_source,
         "candidate_source_level": candidate_record.get("candidate_source_level", ""),
+        "review_group": review_group,
         "basis_type": candidate_basis_type or None,
         "anchor_source_tool": anchor_source_tool or None,
         "observed_support_count": int(observed_support_count),
