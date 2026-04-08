@@ -56,20 +56,6 @@ class MeanShiftConfig(BaseModel):
         description="HARD RULE: Strictly locked to 3."
     )
 
-class SRConfig(BaseModel):
-    threshold: float = Field(
-        default=3.0,
-        ge=3.0,
-        le=3.0,
-        description="Z-score threshold for Spectral Residual saliency map. Strictly locked to 3.0."
-    )
-    min_continuous_points: int = Field(
-        default=3,
-        ge=3,
-        le=3,
-        description="HARD RULE: Strictly locked to 3."
-    )
-
 class MatrixProfileConfig(BaseModel):
     window_size_points: int = Field(
         default=12,
@@ -106,26 +92,6 @@ class MatrixProfileConfig(BaseModel):
         ge=0.25,
         le=1.0,
         description="Trivial-match exclusion-zone ratio relative to the subsequence window size."
-    )
-
-class ARConfig(BaseModel):
-    p: int = Field(
-        default=3,
-        ge=1,
-        le=10,
-        description="Lag order for the AutoRegression model. Default is 3."
-    )
-    threshold: float = Field(
-        default=3.0,
-        ge=3.0,
-        le=3.0,
-        description="Z-score threshold for AR prediction residuals. Strictly locked to 3.0."
-    )
-    min_continuous_points: int = Field(
-        default=3,
-        ge=3,
-        le=3,
-        description="HARD RULE: Strictly locked to 3."
     )
 
 class ProphetConfig(BaseModel):
@@ -273,17 +239,9 @@ _DETECT_MEAN_SHIFT = _resolve_callable(
     "mcp_server.tools.detection.mean_shift",
     ["mean_shift_window", "detect_mean_shift"],
 )
-_DETECT_SR = _resolve_callable(
-    "mcp_server.tools.detection.sr",
-    ["detect_sr"],
-)
 _DETECT_MATRIX_PROFILE = _resolve_callable(
     "mcp_server.tools.detection.matrix_profile",
     ["detect_matrix_profile"],
-)
-_DETECT_AR = _resolve_callable(
-    "mcp_server.tools.detection.ar",
-    ["detect_ar"],
 )
 _DETECT_RUPTURES = _resolve_callable(
     "mcp_server.tools.detection.ruptures",
@@ -463,33 +421,6 @@ def detect_mean_shift(
     return _to_dict_result(out)
 
 
-@mcp.tool(name="detect_sr")
-def detect_sr(
-    X: MatrixInput,
-    timestamps_ms: Optional[List[int]] = None,
-    config: Optional[SRConfig] = None,
-) -> Dict[str, Any]:
-    """
-    [PHASE 3: DETECTION] Spectral Residual legacy fallback detector.
-    Use this only as a fallback when primary local-subsequence and sustained-anchor detectors do not fit the visible morphology.
-    Treat any returned span as exact detector-backed legacy evidence rather than as a preferred primary routing choice.
-    Args:
-        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
-            preprocessing to have resolved missing points first.
-        timestamps_ms: Optional timestamps.
-        config: Configuration containing saliency map threshold.
-    Returns:
-        JSON object complying with DetectionResultBase protocol, including 'events' array.
-    """
-    cfg_dict = config.model_dump(exclude_unset=True) if config else {}
-    out = _call_adaptively(
-        _DETECT_SR,
-        base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
-        config=cfg_dict,
-    )
-    return _to_dict_result(out)
-
-
 @mcp.tool(name="detect_matrix_profile")
 def detect_matrix_profile(
     X: MatrixInput,
@@ -513,33 +444,6 @@ def detect_matrix_profile(
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
         _DETECT_MATRIX_PROFILE,
-        base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
-        config=cfg_dict,
-    )
-    return _to_dict_result(out)
-
-
-@mcp.tool(name="detect_ar")
-def detect_ar(
-    X: MatrixInput,
-    timestamps_ms: Optional[List[int]] = None,
-    config: Optional[ARConfig] = None,
-) -> Dict[str, Any]:
-    """
-    [PHASE 3: DETECTION] AutoRegression (AR) legacy temporal-break fallback.
-    Use this only as a fallback when strong autocorrelation breakage is suspected and primary sustained-anchor detectors
-    still do not explain the visible morphology well.
-    Args:
-        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
-            preprocessing to have resolved missing points first.
-        timestamps_ms: Optional timestamps.
-        config: Configuration containing lag order (p) and residual threshold.
-    Returns:
-        JSON object complying with DetectionResultBase protocol, including 'events' array.
-    """
-    cfg_dict = config.model_dump(exclude_unset=True) if config else {}
-    out = _call_adaptively(
-        _DETECT_AR,
         base_kwargs={"X": X, "timestamps_ms": timestamps_ms},
         config=cfg_dict,
     )

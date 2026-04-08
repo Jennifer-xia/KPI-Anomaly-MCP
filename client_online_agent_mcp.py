@@ -23,7 +23,6 @@ from mcp.client.stdio import stdio_client
 
 from mcp_server.config.runtime_defaults import DEFAULT_WINDOW_POINTS
 from mcp_server.tool_semantics import (
-    LEGACY_FALLBACK_DETECTORS,
     PRIMARY_ROUTING_DETECTORS,
     tool_prefers_regime_fragment,
     tool_prefers_top_point_fragment,
@@ -1544,12 +1543,10 @@ def _build_detection_allowed_tool_names(
 ) -> set[str]:
     """
     Conservative detector routing policy.
-    - First detection round: primary routing detectors only.
-    - Later detection rounds before review: legacy fallbacks become available.
+    - Detection turns before review: primary routing detectors only.
+    - Second-round cross-validation remains conservative, but no legacy detectors remain in the framework.
     """
     allowed_names = set(PRIMARY_ROUTING_DETECTORS)
-    if int(turn_idx) >= 2 and (review_turn_idx is None or int(turn_idx) < int(review_turn_idx)):
-        allowed_names.update(LEGACY_FALLBACK_DETECTORS)
     allowed_names.add("classify_anomaly_event")
     return allowed_names
 

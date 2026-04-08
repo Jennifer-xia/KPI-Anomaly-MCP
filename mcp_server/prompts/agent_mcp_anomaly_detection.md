@@ -19,7 +19,6 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
   - If the signal shows one clear compact abnormal subsequence or local shape break that is not just a plain spike: use `detect_matrix_profile`.
   - If the signal shows a sustained break, level shift, plateau, or regime change anchor: prefer `detect_ruptures` or `detect_mean_shift`.
   - If the signal looks like piecewise trend breakage best judged from forecast residuals: use `detect_prophet`.
-  - `detect_sr` and `detect_ar` are legacy fallback tools. Do not choose them in the first detection round when a primary detector already fits.
 * **[Phase 3: Cross-Validation]** Optional and conservative. If first-round evidence is still conflicting, too weak, or leaves no credible anchored candidate, call one complementary detector or classifier. Do not default to broad multi-detector probing.
 * **[Phase 4: Seasonal Reference Review]** Mandatory final review step. Call `review_seasonal_reference` exactly once before the verdict. Use it to compare the current 2-hour window against the fixed same-KPI reference day and decide whether the first-stage candidate result should be kept, rejected, restored from the candidate pool, or lightly boundary-adjusted.
 * **[Phase 5: Verdict]** Call `submit_final_verdict`.

@@ -45,8 +45,8 @@
 ### Detection
 - `detect_zscore`
 - `detect_mean_shift`
-- `detect_sr`
-- `detect_ar`
+- `detect_matrix_profile`
+- `detect_ruptures`
 - `detect_prophet`
 
 ### Classification
@@ -161,4 +161,3 @@ $env:KPI_ID = "a40b1df87e3f1c87"
 $env:KPI_CSV_PATH = "D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\a40b1df87e3f1c87\2017-05-11.csv"
 .\.venv\Scripts\python.exe client_online_agent_mcp.py
 ```
-

@@ -14,7 +14,6 @@ class ToolSemantic(TypedDict):
     review_group: str
     second_round_allowed: bool
     routing_priority: int
-    legacy_fallback: bool
 
 
 TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
@@ -29,7 +28,6 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "review_group": "local_compact",
         "second_round_allowed": True,
         "routing_priority": 10,
-        "legacy_fallback": False,
     },
     "detect_matrix_profile": {
         "family": "local_compact_subsequence",
@@ -42,7 +40,6 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "review_group": "local_compact",
         "second_round_allowed": True,
         "routing_priority": 20,
-        "legacy_fallback": False,
     },
     "detect_mean_shift": {
         "family": "sustained_shift_support",
@@ -55,7 +52,6 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "review_group": "sustained_anchor",
         "second_round_allowed": True,
         "routing_priority": 30,
-        "legacy_fallback": False,
     },
     "detect_ruptures": {
         "family": "compact_regime_anchor",
@@ -68,7 +64,6 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "review_group": "sustained_anchor",
         "second_round_allowed": True,
         "routing_priority": 40,
-        "legacy_fallback": False,
     },
     "detect_prophet": {
         "family": "forecast_residual_support",
@@ -81,33 +76,6 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "review_group": "sustained_anchor",
         "second_round_allowed": True,
         "routing_priority": 50,
-        "legacy_fallback": False,
-    },
-    "detect_sr": {
-        "family": "legacy_fallback",
-        "best_for": "Legacy structural-abnormality fallback when primary detectors do not fit.",
-        "avoid_when": "Primary routing when clearer local or sustained detectors already fit.",
-        "primary_role": "fallback_only",
-        "default_candidate_type": "direct_detector_event",
-        "allowed_final_basis": ["direct_evidence"],
-        "partial_span_policy": "prefer_exact_event",
-        "review_group": "legacy_fallback",
-        "second_round_allowed": True,
-        "routing_priority": 90,
-        "legacy_fallback": True,
-    },
-    "detect_ar": {
-        "family": "legacy_fallback",
-        "best_for": "Legacy temporal-dynamics fallback when strong autocorrelation breakage is suspected.",
-        "avoid_when": "Primary routing when sustained-anchor detectors already fit.",
-        "primary_role": "fallback_only",
-        "default_candidate_type": "regime_fragment_candidate",
-        "allowed_final_basis": ["direct_evidence", "regime_fragment_restoration"],
-        "partial_span_policy": "prefer_compact_anchor_or_restoration",
-        "review_group": "legacy_fallback",
-        "second_round_allowed": True,
-        "routing_priority": 100,
-        "legacy_fallback": True,
     },
 }
 
@@ -120,14 +88,9 @@ def tool_is_detector(tool_name: str) -> bool:
     return get_tool_semantic(tool_name) is not None
 
 
-def tool_is_legacy_fallback(tool_name: str) -> bool:
-    semantic = get_tool_semantic(tool_name)
-    return bool(semantic and semantic.get("legacy_fallback"))
-
-
 def tool_is_primary_routing_detector(tool_name: str) -> bool:
     semantic = get_tool_semantic(tool_name)
-    return bool(semantic and not semantic.get("legacy_fallback"))
+    return bool(semantic)
 
 
 def tool_is_local_compact_detector(tool_name: str) -> bool:
@@ -151,12 +114,7 @@ def tool_prefers_regime_fragment(tool_name: str) -> bool:
 
 
 PRIMARY_ROUTING_DETECTORS: List[str] = sorted(
-    [name for name in TOOL_SEMANTICS if tool_is_primary_routing_detector(name)],
-    key=lambda name: int(TOOL_SEMANTICS[name]["routing_priority"]),
-)
-
-LEGACY_FALLBACK_DETECTORS: List[str] = sorted(
-    [name for name in TOOL_SEMANTICS if tool_is_legacy_fallback(name)],
+    list(TOOL_SEMANTICS.keys()),
     key=lambda name: int(TOOL_SEMANTICS[name]["routing_priority"]),
 )
 
@@ -166,12 +124,10 @@ __all__ = [
     "ToolSemantic",
     "get_tool_semantic",
     "tool_is_detector",
-    "tool_is_legacy_fallback",
     "tool_is_primary_routing_detector",
     "tool_is_local_compact_detector",
     "tool_is_sustained_anchor_detector",
     "tool_prefers_top_point_fragment",
     "tool_prefers_regime_fragment",
     "PRIMARY_ROUTING_DETECTORS",
-    "LEGACY_FALLBACK_DETECTORS",
 ]
