@@ -403,7 +403,9 @@ def detect_mean_shift(
 ) -> Dict[str, Any]:
     """
     [PHASE 3: DETECTION] Localized mean-shift / plateau detector.
-    Highly effective for abrupt baseline changes, plateaus, and regime shifts. Returns localized event spans rather than treating the whole suffix as abnormal by default.
+    Prefer this for weaker but persistent offsets, compact level shifts, and diffuse sustained deviations when the
+    window does not show one crisp structural break. Returns localized anchors rather than treating the whole suffix
+    as abnormal by default.
     Args:
         X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
             preprocessing to have resolved missing points first.
@@ -430,7 +432,8 @@ def detect_matrix_profile(
     """
     [PHASE 3: DETECTION] Matrix Profile compact subsequence-anomaly detector.
     Prefer this when the window shows one clear compact abnormal subsequence, local shape destruction, or a discord-like
-    local anomaly that should produce a tight detector-backed event span.
+    local anomaly that should produce a tight detector-backed event span. Avoid using it as a sparse isolated-point
+    fallback when the window is dominated by zero-heavy single spikes.
     Treat the returned event spans as compact local evidence anchors. Exact reuse may justify `direct_evidence`,
     but the detector is not meant to justify long regime-wide alarms by default.
     Args:
@@ -458,8 +461,10 @@ def detect_ruptures(
 ) -> Dict[str, Any]:
     """
     [PHASE 3: DETECTION] Change-point / segment detector for sustained anomalies.
-    Prefer this when the window shows level shifts, plateaus, or a longer regime break where the LLM needs a
-    detector-backed post-change or event-segment anchor instead of only a short spike.
+    Prefer this when the window shows a structured level shift, plateau, or compact regime anchor where the LLM needs
+    a detector-backed post-change or event-segment anchor instead of only a short spike.
+    Do not use it merely because the window is noisy or has a large head-tail gap; generic high-volatility clutter
+    should default to caution or to a weaker sustained-shift detector first.
     Treat the returned event spans as detector-backed compact segment anchors, not as permission to report the entire
     longer regime by default. Exact returned event spans may remain `direct_evidence`; partial fragments should be
     framed as `regime_fragment_restoration` anchored by the detector event span.

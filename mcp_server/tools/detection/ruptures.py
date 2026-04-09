@@ -136,6 +136,8 @@ def detect_ruptures(
     penalty = float(cfg.get("penalty", 8.0))
     max_event_span_points = int(cfg.get("max_event_span_points", 16))
     min_event_anchor_points = int(cfg.get("min_event_anchor_points", 6))
+    dominance_ratio_threshold = float(cfg.get("dominance_ratio_threshold", 1.18))
+    dominance_margin = float(cfg.get("dominance_margin", 0.45))
 
     X_mat = _to_2d(X)
     T, N = X_mat.shape
@@ -175,12 +177,35 @@ def detect_ruptures(
         min_segment_points=min_segment_points,
     )
 
-    boundaries = [0] + sorted(candidate_change_points) + [int(T)]
+    ranked_change_points = sorted(
+        [int(cp) for cp in candidate_change_points],
+        key=lambda idx: (-float(scores[int(idx)]), int(idx)),
+    )
+    best_cp = int(ranked_change_points[0]) if ranked_change_points else None
+    best_score = float(scores[best_cp]) if best_cp is not None else 0.0
+    second_score = float(scores[ranked_change_points[1]]) if len(ranked_change_points) >= 2 else 0.0
+    strongest_is_dominant = bool(
+        best_cp is not None
+        and (
+            len(ranked_change_points) <= 1
+            or best_score >= (second_score * float(dominance_ratio_threshold))
+            or (best_score - second_score) >= float(dominance_margin)
+        )
+    )
+    formal_change_points: List[int]
+    if best_cp is None:
+        formal_change_points = []
+    elif strongest_is_dominant:
+        formal_change_points = [int(best_cp)]
+    else:
+        formal_change_points = [int(best_cp)]
+
+    boundaries = [0] + sorted(formal_change_points) + [int(T)]
     events: List[DetectionEvent] = []
     top_indices = np.argsort(scores)[-5:][::-1].tolist() if T > 0 else []
     top_scores = [float(scores[i]) for i in top_indices]
 
-    for idx, cp in enumerate(candidate_change_points):
+    for idx, cp in enumerate(formal_change_points):
         left_bound = int(boundaries[idx])
         right_bound = int(boundaries[idx + 2])
         event_start = int(cp)
@@ -238,6 +263,9 @@ def detect_ruptures(
                     "z_point_max": float(local_score),
                 },
                 "details": {
+                    "is_dominant_event": bool(cp == best_cp and strongest_is_dominant),
+                    "dominance_ratio": float(best_score / max(second_score, 1e-6)) if len(ranked_change_points) >= 2 else None,
+                    "secondary_score": float(second_score) if len(ranked_change_points) >= 2 else None,
                     "segment_length_points": int(segment_len),
                     "anchor_segment_start": int(anchor_start),
                     "anchor_segment_end": int(anchor_end),
@@ -292,9 +320,13 @@ def detect_ruptures(
             "score_threshold": float(score_threshold),
             "min_segment_points": int(min_segment_points),
             "max_change_points": int(max_change_points),
+            "dominance_ratio_threshold": float(dominance_ratio_threshold),
+            "dominance_margin": float(dominance_margin),
+            "strongest_is_dominant": bool(strongest_is_dominant),
             "jump": int(jump),
             "penalty": float(penalty),
             "changepoints": [int(cp) for cp in candidate_change_points],
+            "formal_changepoints": [int(cp) for cp in formal_change_points],
             "segments": [
                 {"start": int(boundaries[i]), "end": int(boundaries[i + 1])}
                 for i in range(len(boundaries) - 1)

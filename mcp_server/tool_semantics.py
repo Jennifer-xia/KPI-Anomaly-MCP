@@ -14,6 +14,9 @@ class ToolSemantic(TypedDict):
     review_group: str
     second_round_allowed: bool
     routing_priority: int
+    max_candidates_per_window: int
+    requires_structured_shift: bool
+    avoid_generic_high_volatility: bool
 
 
 TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
@@ -28,6 +31,9 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "review_group": "local_compact",
         "second_round_allowed": True,
         "routing_priority": 10,
+        "max_candidates_per_window": 2,
+        "requires_structured_shift": False,
+        "avoid_generic_high_volatility": False,
     },
     "detect_matrix_profile": {
         "family": "local_compact_subsequence",
@@ -40,10 +46,13 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "review_group": "local_compact",
         "second_round_allowed": True,
         "routing_priority": 20,
+        "max_candidates_per_window": 1,
+        "requires_structured_shift": False,
+        "avoid_generic_high_volatility": True,
     },
     "detect_mean_shift": {
         "family": "sustained_shift_support",
-        "best_for": "Compact level shifts, plateaus, and post-change anchors.",
+        "best_for": "Diffuse sustained offsets, compact level shifts, and weak-but-consistent post-change anchors.",
         "avoid_when": "Pure single-point spikes without sustained support.",
         "primary_role": "sustained_anchor_evidence",
         "default_candidate_type": "regime_fragment_candidate",
@@ -52,11 +61,14 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "review_group": "sustained_anchor",
         "second_round_allowed": True,
         "routing_priority": 30,
+        "max_candidates_per_window": 2,
+        "requires_structured_shift": False,
+        "avoid_generic_high_volatility": False,
     },
     "detect_ruptures": {
         "family": "compact_regime_anchor",
         "best_for": "Compact segment anchors for sustained breaks and regime changes.",
-        "avoid_when": "Near-full-window direct evidence or arbitrary partial direct spans.",
+        "avoid_when": "Generic high-volatility clutter, near-full-window direct evidence, or arbitrary partial direct spans.",
         "primary_role": "sustained_anchor_evidence",
         "default_candidate_type": "regime_fragment_candidate",
         "allowed_final_basis": ["direct_evidence", "regime_fragment_restoration"],
@@ -64,6 +76,9 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "review_group": "sustained_anchor",
         "second_round_allowed": True,
         "routing_priority": 40,
+        "max_candidates_per_window": 1,
+        "requires_structured_shift": True,
+        "avoid_generic_high_volatility": True,
     },
     "detect_prophet": {
         "family": "forecast_residual_support",
@@ -76,6 +91,9 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "review_group": "sustained_anchor",
         "second_round_allowed": True,
         "routing_priority": 50,
+        "max_candidates_per_window": 1,
+        "requires_structured_shift": False,
+        "avoid_generic_high_volatility": False,
     },
 }
 

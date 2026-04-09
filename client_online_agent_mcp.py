@@ -24,8 +24,10 @@ from mcp.client.stdio import stdio_client
 from mcp_server.config.runtime_defaults import DEFAULT_WINDOW_POINTS
 from mcp_server.tool_semantics import (
     PRIMARY_ROUTING_DETECTORS,
+    get_tool_semantic,
     tool_prefers_regime_fragment,
     tool_prefers_top_point_fragment,
+    tool_is_sustained_anchor_detector,
 )
 from mcp_server.tools.preprocess.interpolate import pre_resample as _LOCAL_PRE_RESAMPLE
 
@@ -970,8 +972,79 @@ def _extract_tool_evidence_catalog(
                     "top_point_index": event_top_index,
                     "event_type": event.get("event_type"),
                     "score": event.get("score"),
+                    "details": event.get("details") if isinstance(event.get("details"), dict) else {},
                 }
             )
+
+    filtered_top_points: List[Dict[str, Any]] = []
+    per_tool_candidates: Dict[str, List[Dict[str, Any]]] = {}
+    seen_top_points: set[Tuple[str, int]] = set()
+    for record in top_points:
+        if not isinstance(record, dict):
+            continue
+        tool_name = str(record.get("tool_name", "") or "").strip()
+        if not tool_name:
+            continue
+        try:
+            t_index = int(record.get("t_index"))
+        except Exception:
+            continue
+        dedupe_key = (tool_name, int(t_index))
+        if dedupe_key in seen_top_points:
+            continue
+        seen_top_points.add(dedupe_key)
+        per_tool_candidates.setdefault(tool_name, []).append(
+            {
+                "tool_name": tool_name,
+                "t_index": int(t_index),
+                "score": record.get("score"),
+                "z": record.get("z"),
+            }
+        )
+
+    for tool_name, records in per_tool_candidates.items():
+        semantic = get_tool_semantic(tool_name) or {}
+        max_candidates = int(semantic.get("max_candidates_per_window", 4) or 4)
+        ranked_records = sorted(
+            records,
+            key=lambda item: (
+                -float(item.get("score") or item.get("z") or 0.0),
+                int(item.get("t_index") or 0),
+            ),
+        )
+        for rank, record in enumerate(ranked_records[:max_candidates]):
+            enriched = dict(record)
+            enriched["top_point_rank"] = int(rank)
+            filtered_top_points.append(enriched)
+    top_points = filtered_top_points
+
+    filtered_event_records: List[Dict[str, Any]] = []
+    per_tool_event_candidates: Dict[str, List[Dict[str, Any]]] = {}
+    seen_event_keys: set[Tuple[str, int, int]] = set()
+    for event in event_records:
+        if not isinstance(event, dict):
+            continue
+        tool_name = str(event.get("tool_name", "") or "").strip()
+        span = event.get("span")
+        if not tool_name or not isinstance(span, list) or len(span) < 2:
+            continue
+        event_key = (tool_name, int(span[0]), int(span[1]))
+        if event_key in seen_event_keys:
+            continue
+        seen_event_keys.add(event_key)
+        per_tool_event_candidates.setdefault(tool_name, []).append(event)
+    for tool_name, records in per_tool_event_candidates.items():
+        semantic = get_tool_semantic(tool_name) or {}
+        max_candidates = int(semantic.get("max_candidates_per_window", 4) or 4)
+        ranked_records = sorted(
+            records,
+            key=lambda item: (
+                -float(item.get("score") or 0.0),
+                int((item.get("span") or [0, 0])[0]),
+            ),
+        )
+        filtered_event_records.extend(ranked_records[:max_candidates])
+    event_records = filtered_event_records
 
     exact_event_spans: List[List[int]] = []
     seen_spans = set()
@@ -1700,6 +1773,10 @@ def _build_regime_fragment_candidate(
     if len(normalized_spans) != 1:
         return None
     span = normalized_spans[0]
+    event_details = event_record.get("details") if isinstance(event_record.get("details"), dict) else {}
+    if tool_name == "detect_ruptures" and event_details:
+        if event_details.get("is_dominant_event") is False:
+            return None
 
     event_anchor_idx: Optional[int] = None
     if event_record.get("top_point_index") is not None:
@@ -1823,6 +1900,12 @@ def _build_window_body_candidate_from_top_point(
         return None
     if (tool_name, anchor_idx) in existing_anchor_keys:
         return None
+    if tool_name == "detect_ruptures":
+        try:
+            if int(top_point_record.get("top_point_rank") or 0) > 0:
+                return None
+        except Exception:
+            return None
 
     values = np.asarray(values_window, dtype=float).reshape(-1)
     observed = np.asarray(observed_mask_window, dtype=np.int32).reshape(-1)
@@ -1831,8 +1914,16 @@ def _build_window_body_candidate_from_top_point(
 
     diff_scale = _estimate_observed_diff_scale_soft(values, observed)
     value_scale = _estimate_observed_level_scale_soft(values, observed)
-    body_shift_threshold = max(1.0 * diff_scale, 0.075 * value_scale, 0.006 * max(abs(float(values[anchor_idx])), value_scale, 1e-3))
-    local_body_threshold = max(0.75 * diff_scale, 0.05 * value_scale, 1e-3)
+    body_shift_threshold = max(
+        (0.9 if tool_name == "detect_mean_shift" else 1.0) * diff_scale,
+        (0.065 if tool_name == "detect_mean_shift" else 0.075) * value_scale,
+        0.006 * max(abs(float(values[anchor_idx])), value_scale, 1e-3),
+    )
+    local_body_threshold = max(
+        (0.65 if tool_name == "detect_mean_shift" else 0.75) * diff_scale,
+        (0.045 if tool_name == "detect_mean_shift" else 0.05) * value_scale,
+        1e-3,
+    )
 
     body_mask = np.zeros_like(observed, dtype=np.int32)
     left_probe = max(0, anchor_idx - 48)
@@ -1991,6 +2082,12 @@ def _build_regime_fragment_candidates_from_top_point(
         return []
     if (tool_name, anchor_idx) in existing_anchor_keys:
         return []
+    if tool_name == "detect_ruptures":
+        try:
+            if int(top_point_record.get("top_point_rank") or 0) > 0:
+                return []
+        except Exception:
+            return []
 
     values = np.asarray(values_window, dtype=float).reshape(-1)
     observed = np.asarray(observed_mask_window, dtype=np.int32).reshape(-1)
@@ -2000,8 +2097,16 @@ def _build_regime_fragment_candidates_from_top_point(
     diff_scale = _estimate_observed_diff_scale_soft(values, observed)
     value_scale = _estimate_observed_level_scale_soft(values, observed)
     magnitude_scale = max(abs(float(values[anchor_idx])), value_scale, 1e-3)
-    shift_threshold = max(1.9 * diff_scale, 0.14 * value_scale, 0.014 * magnitude_scale)
-    sustain_threshold = max(1.25 * diff_scale, 0.08 * value_scale, 0.008 * magnitude_scale)
+    shift_threshold = max(
+        (1.6 if tool_name == "detect_mean_shift" else 1.9) * diff_scale,
+        (0.11 if tool_name == "detect_mean_shift" else 0.14) * value_scale,
+        (0.011 if tool_name == "detect_mean_shift" else 0.014) * magnitude_scale,
+    )
+    sustain_threshold = max(
+        (1.0 if tool_name == "detect_mean_shift" else 1.25) * diff_scale,
+        (0.06 if tool_name == "detect_mean_shift" else 0.08) * value_scale,
+        (0.006 if tool_name == "detect_mean_shift" else 0.008) * magnitude_scale,
+    )
 
     pre_indices_desc: List[int] = []
     probe_idx = anchor_idx - 1
@@ -2027,22 +2132,26 @@ def _build_regime_fragment_candidates_from_top_point(
     if regime_shift_abs < shift_threshold:
         return []
 
-    side_specs = [
-        (
-            "pre_change",
-            list(reversed(pre_indices_desc)),
-            post_median,
-            pre_median,
-            "Detector-backed regime-change top_point produced a sustained pre-change fragment candidate for secondary review.",
-        ),
+    side_specs: List[Tuple[str, List[int], float, float, str]] = []
+    if tool_name != "detect_ruptures":
+        side_specs.append(
+            (
+                "pre_change",
+                list(reversed(pre_indices_desc)),
+                post_median,
+                pre_median,
+                "Detector-backed regime-change top_point produced a sustained pre-change fragment candidate for secondary review.",
+            )
+        )
+    side_specs.append(
         (
             "post_change",
             post_indices,
             pre_median,
             post_median,
             "Detector-backed regime-change top_point produced a sustained post-change fragment candidate for secondary review.",
-        ),
-    ]
+        )
+    )
 
     out: List[Dict[str, Any]] = []
     for regime_side, ordered_indices, compare_median, target_median, support_reason in side_specs:
@@ -2107,7 +2216,11 @@ def _build_regime_fragment_candidates_from_top_point(
         values=values,
         compare_median=(pre_median if preferred_side == "post_change" else post_median),
         target_median=(post_median if preferred_side == "post_change" else pre_median),
-        sustain_threshold=max(1.5 * diff_scale, 0.1 * value_scale, 0.01 * magnitude_scale),
+        sustain_threshold=max(
+            (1.15 if tool_name == "detect_mean_shift" else 1.5) * diff_scale,
+            (0.07 if tool_name == "detect_mean_shift" else 0.1) * value_scale,
+            0.01 * magnitude_scale,
+        ),
         regime_shift_abs=regime_shift_abs,
     )
     if len(body_candidate_points) >= 6:

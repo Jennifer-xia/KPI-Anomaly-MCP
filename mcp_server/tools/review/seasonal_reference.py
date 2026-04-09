@@ -655,6 +655,41 @@ def _candidate_review_against_reference(
                 "keep as a final alarm without stronger local contrast."
             )
 
+    if (
+        anchor_source_tool == "detect_ruptures"
+        and review_vote == "support"
+        and volatility_ratio >= 1.15
+        and candidate_span_width <= 14
+    ):
+        if not (
+            peak_deviation >= 4.5
+            or local_prominence >= 8.0
+            or candidate_vs_outside_shift >= 1.8
+            or event_body_score >= 1.9
+        ):
+            review_vote = "uncertain"
+            reason = (
+                "High-volatility window: compact detect_ruptures segment is detector-backed but not dominant enough "
+                "relative to the current background to keep as a final alarm."
+            )
+
+    if (
+        candidate_type == "regime_fragment_candidate"
+        and anchor_source_tool == "detect_ruptures"
+        and review_vote == "support"
+        and candidate_pool_summary.get("candidate_count_total", 0) >= 6
+    ):
+        if not (
+            candidate_vs_outside_shift >= 2.0
+            or event_body_score >= 1.85
+            or local_prominence >= 8.0
+        ):
+            review_vote = "uncertain"
+            reason = (
+                "Multiple detector-backed regime candidates are competing in this window, and this detect_ruptures "
+                "fragment is not dominant enough for confident restoration."
+            )
+
     if candidate_type == "raw_verdict_span" and review_vote == "support":
         if not (peak_deviation >= 8.0 and window_level_shift >= 4.0):
             review_vote = "uncertain"
@@ -891,6 +926,10 @@ def _candidate_review_against_reference(
         reason_codes.append(f"basis:{candidate_basis_type}")
     if high_volatility_guard_applied:
         reason_codes.append("guard:high_volatility")
+    if anchor_source_tool == "detect_ruptures" and "competing" in str(reason):
+        reason_codes.append("multi_candidate_conflict")
+    if anchor_source_tool == "detect_ruptures" and "High-volatility window" in str(reason):
+        reason_codes.append("high_volatility_negative_window")
 
     return {
         "candidate_id": candidate_record.get("candidate_id", ""),
@@ -1020,6 +1059,8 @@ def _recommend_from_reviews(
     candidate_reviews: List[CandidateReview],
     usable_for_override: bool,
 ) -> Tuple[str, str, Optional[str], Optional[str], Optional[List[int]], List[Dict[str, Any]]]:
+    candidate_reviews = [dict(item) for item in candidate_reviews]
+
     def _make_span_action(
         *,
         item: CandidateReview,
@@ -1176,6 +1217,47 @@ def _recommend_from_reviews(
         supported.sort(key=_restore_priority)
         return supported[0]
 
+    def _apply_supported_conflict_guard(items: List[CandidateReview]) -> None:
+        supported_ruptures = [
+            item
+            for item in items
+            if str(item.get("candidate_type", "") or "") == "regime_fragment_candidate"
+            and str(item.get("anchor_source_tool", "") or "") == "detect_ruptures"
+            and str(item.get("review_vote", "") or "") == "support"
+        ]
+        if len(supported_ruptures) < 2:
+            return
+        ranked = sorted(
+            supported_ruptures,
+            key=lambda item: (
+                -_safe_float(item.get("event_body_score")),
+                -_safe_float(item.get("candidate_vs_outside_shift")),
+                -_safe_float(item.get("peak_deviation_vs_reference")),
+                int(item.get("candidate_span_width") or 999),
+            ),
+        )
+        top = ranked[0]
+        second = ranked[1]
+        dominant = bool(
+            _safe_float(top.get("event_body_score")) >= (_safe_float(second.get("event_body_score")) + 0.45)
+            or _safe_float(top.get("candidate_vs_outside_shift"))
+            >= (_safe_float(second.get("candidate_vs_outside_shift")) + 0.35)
+            or _safe_float(top.get("peak_deviation_vs_reference"))
+            >= (_safe_float(second.get("peak_deviation_vs_reference")) + 0.5)
+        )
+        if dominant:
+            return
+        for item in supported_ruptures:
+            item["review_vote"] = "uncertain"
+            reason_codes = list(item.get("reason_codes") or [])
+            if "multi_candidate_conflict" not in reason_codes:
+                reason_codes.append("multi_candidate_conflict")
+            item["reason_codes"] = reason_codes
+            item["reason"] = (
+                "Multiple supported detect_ruptures regime candidates compete in this window, and none is dominant "
+                "enough for confident restoration."
+            )
+
     def _should_replace_current_final(
         *,
         final_reviews: List[CandidateReview],
@@ -1233,6 +1315,8 @@ def _recommend_from_reviews(
             None,
             [],
         )
+
+    _apply_supported_conflict_guard(candidate_reviews)
 
     final_reviews = [
         item
