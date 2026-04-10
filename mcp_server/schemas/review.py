@@ -73,6 +73,11 @@ class CandidateSupportStrength(TypedDict, total=False):
     primary_threshold: Optional[float]
     exceed_count: Optional[int]
     exceed_ratio: Optional[float]
+    anchor_role: Optional[str]
+    body_role: Optional[str]
+    body_confirmed_by: Optional[List[str]]
+    body_support_score: Optional[float]
+    dominant_anchor_score: Optional[float]
 
 
 class ReviewCandidateRecord(TypedDict, total=False):
@@ -120,6 +125,9 @@ class CandidateReview(TypedDict, total=False):
     supporting_tool_count: Optional[int]
     regime_side: Optional[RegimeSide]
     post_anchor_ratio: Optional[float]
+    post_anchor_abnormal_ratio: Optional[float]
+    post_anchor_shift_vs_reference: Optional[float]
+    anchor_body_consistency: Optional[float]
     event_body_score: Optional[float]
     peak_deviation_vs_reference: Optional[float]
     window_level_shift_vs_reference: Optional[float]

@@ -17,6 +17,9 @@ class ToolSemantic(TypedDict):
     max_candidates_per_window: int
     requires_structured_shift: bool
     avoid_generic_high_volatility: bool
+    prefers_direct_final: bool
+    requires_body_confirmation: bool
+    acts_as_body_confirmer: bool
 
 
 TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
@@ -34,6 +37,9 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "max_candidates_per_window": 2,
         "requires_structured_shift": False,
         "avoid_generic_high_volatility": False,
+        "prefers_direct_final": True,
+        "requires_body_confirmation": False,
+        "acts_as_body_confirmer": False,
     },
     "detect_matrix_profile": {
         "family": "local_compact_subsequence",
@@ -49,12 +55,15 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "max_candidates_per_window": 1,
         "requires_structured_shift": False,
         "avoid_generic_high_volatility": True,
+        "prefers_direct_final": True,
+        "requires_body_confirmation": False,
+        "acts_as_body_confirmer": False,
     },
     "detect_mean_shift": {
         "family": "sustained_shift_support",
         "best_for": "Diffuse sustained offsets, compact level shifts, and weak-but-consistent post-change anchors.",
         "avoid_when": "Pure single-point spikes without sustained support.",
-        "primary_role": "sustained_anchor_evidence",
+        "primary_role": "sustained_body_confirmation",
         "default_candidate_type": "regime_fragment_candidate",
         "allowed_final_basis": ["direct_evidence", "regime_fragment_restoration"],
         "partial_span_policy": "prefer_compact_anchor_or_restoration",
@@ -64,12 +73,15 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "max_candidates_per_window": 2,
         "requires_structured_shift": False,
         "avoid_generic_high_volatility": False,
+        "prefers_direct_final": False,
+        "requires_body_confirmation": False,
+        "acts_as_body_confirmer": True,
     },
     "detect_ruptures": {
         "family": "compact_regime_anchor",
         "best_for": "Compact segment anchors for sustained breaks and regime changes.",
         "avoid_when": "Generic high-volatility clutter, near-full-window direct evidence, or arbitrary partial direct spans.",
-        "primary_role": "sustained_anchor_evidence",
+        "primary_role": "sustained_anchor",
         "default_candidate_type": "regime_fragment_candidate",
         "allowed_final_basis": ["direct_evidence", "regime_fragment_restoration"],
         "partial_span_policy": "exact_event_or_restoration",
@@ -79,6 +91,9 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "max_candidates_per_window": 1,
         "requires_structured_shift": True,
         "avoid_generic_high_volatility": True,
+        "prefers_direct_final": False,
+        "requires_body_confirmation": True,
+        "acts_as_body_confirmer": False,
     },
     "detect_prophet": {
         "family": "forecast_residual_support",
@@ -94,6 +109,9 @@ TOOL_SEMANTICS: Dict[str, ToolSemantic] = {
         "max_candidates_per_window": 1,
         "requires_structured_shift": False,
         "avoid_generic_high_volatility": False,
+        "prefers_direct_final": False,
+        "requires_body_confirmation": False,
+        "acts_as_body_confirmer": False,
     },
 }
 
@@ -131,6 +149,21 @@ def tool_prefers_regime_fragment(tool_name: str) -> bool:
     return bool(semantic and semantic.get("default_candidate_type") == "regime_fragment_candidate")
 
 
+def tool_prefers_direct_final(tool_name: str) -> bool:
+    semantic = get_tool_semantic(tool_name)
+    return bool(semantic and semantic.get("prefers_direct_final"))
+
+
+def tool_requires_body_confirmation(tool_name: str) -> bool:
+    semantic = get_tool_semantic(tool_name)
+    return bool(semantic and semantic.get("requires_body_confirmation"))
+
+
+def tool_is_sustained_body_confirmer(tool_name: str) -> bool:
+    semantic = get_tool_semantic(tool_name)
+    return bool(semantic and semantic.get("acts_as_body_confirmer"))
+
+
 PRIMARY_ROUTING_DETECTORS: List[str] = sorted(
     list(TOOL_SEMANTICS.keys()),
     key=lambda name: int(TOOL_SEMANTICS[name]["routing_priority"]),
@@ -147,5 +180,8 @@ __all__ = [
     "tool_is_sustained_anchor_detector",
     "tool_prefers_top_point_fragment",
     "tool_prefers_regime_fragment",
+    "tool_prefers_direct_final",
+    "tool_requires_body_confirmation",
+    "tool_is_sustained_body_confirmer",
     "PRIMARY_ROUTING_DETECTORS",
 ]

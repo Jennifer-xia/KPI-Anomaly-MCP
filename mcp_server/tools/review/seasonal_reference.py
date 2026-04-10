@@ -23,6 +23,7 @@ from mcp_server.schemas.review import (
 from mcp_server.tool_semantics import (
     get_tool_semantic,
     tool_prefers_regime_fragment,
+    tool_requires_body_confirmation,
     tool_is_sustained_anchor_detector,
 )
 from mcp_server.tools.preprocess.interpolate import pre_resample as _LOCAL_PRE_RESAMPLE
@@ -467,6 +468,26 @@ def _candidate_review_against_reference(
             if isinstance(tool_name, str) and tool_name.strip()
         ]
     )
+    support_strength = candidate_record.get("support_strength", {})
+    if not isinstance(support_strength, dict):
+        support_strength = {}
+    anchor_role = str(support_strength.get("anchor_role", "") or "").strip() or None
+    body_role = str(support_strength.get("body_role", "") or "").strip() or None
+    body_confirmed_by = [
+        str(tool_name).strip()
+        for tool_name in support_strength.get("body_confirmed_by", [])
+        if isinstance(tool_name, str) and str(tool_name).strip()
+    ]
+    body_support_score = _safe_float(support_strength.get("body_support_score"))
+    dominant_anchor_score = _safe_float(support_strength.get("dominant_anchor_score"))
+    dominance_ratio = _safe_float(support_strength.get("dominance_ratio"))
+    secondary_score = _safe_float(support_strength.get("secondary_score"))
+    is_dominant_event_raw = support_strength.get("is_dominant_event")
+    is_dominant_event = bool(is_dominant_event_raw) if is_dominant_event_raw is not None else None
+    requires_body_confirmation = bool(
+        support_strength.get("requires_body_confirmation")
+        or tool_requires_body_confirmation(anchor_source_tool)
+    )
 
     span_mask = np.zeros_like(current_observed, dtype=bool)
     span_mask[left : right + 1] = True
@@ -521,6 +542,66 @@ def _candidate_review_against_reference(
                 np.sum(span_observed_indices >= int(anchor_top_point)) / max(int(span_observed_indices.size), 1)
             )
 
+    anchor_span = candidate_record.get("anchor_span")
+    if isinstance(anchor_span, list) and len(anchor_span) >= 2:
+        try:
+            anchor_end_idx = int(anchor_span[1])
+        except Exception:
+            anchor_end_idx = int(anchor_top_point) if anchor_top_point is not None else int(left)
+    elif anchor_top_point is not None:
+        anchor_end_idx = int(anchor_top_point)
+    else:
+        anchor_end_idx = int(left)
+
+    post_anchor_mask = (
+        span_mask
+        & current_observed
+        & np.isfinite(current_values)
+        & (np.arange(current_values.shape[0]) >= int(anchor_end_idx))
+    )
+    post_anchor_overlap_mask = (
+        post_anchor_mask
+        & reference_observed
+        & np.isfinite(reference_values)
+    )
+    post_anchor_current = current_values[post_anchor_mask]
+    post_anchor_reference = reference_values[post_anchor_overlap_mask]
+    post_anchor_current_overlap = current_values[post_anchor_overlap_mask]
+    if post_anchor_overlap_mask.any():
+        post_anchor_point_gap = np.abs(post_anchor_current_overlap - post_anchor_reference)
+        post_anchor_abnormal_ratio = float(
+            np.mean(post_anchor_point_gap >= max(1.15 * robust_scale, 0.7 * current_window_diff_scale, 1.0))
+        )
+        post_anchor_shift_vs_reference = float(
+            abs(
+                float(np.median(post_anchor_current_overlap))
+                - float(np.median(post_anchor_reference))
+            ) / robust_scale
+        )
+    elif post_anchor_current.size > 0:
+        post_anchor_abnormal_ratio = float(
+            np.mean(np.abs(post_anchor_current - reference_window_median) >= max(1.15 * robust_scale, 1.0))
+        )
+        post_anchor_shift_vs_reference = float(
+            abs(float(np.median(post_anchor_current)) - reference_window_median) / robust_scale
+        )
+    else:
+        post_anchor_abnormal_ratio = 0.0
+        post_anchor_shift_vs_reference = 0.0
+
+    direction = float(candidate_median - outside_median)
+    if abs(direction) < 1e-9 or post_anchor_current.size == 0:
+        anchor_body_consistency = 0.0
+    else:
+        consistency_votes: List[float] = []
+        local_threshold = max(0.55 * current_window_diff_scale, 0.35 * robust_scale, 1.0)
+        for value in post_anchor_current.tolist():
+            signed_gap = float(value) - float(outside_median)
+            if abs(signed_gap) < local_threshold:
+                continue
+            consistency_votes.append(1.0 if np.sign(signed_gap) == np.sign(direction) else 0.0)
+        anchor_body_consistency = float(np.mean(consistency_votes)) if consistency_votes else 0.0
+
     if overlap_current.size > 0:
         peak_deviation = float(np.max(np.abs(overlap_current - overlap_reference)) / robust_scale)
     elif current_span_values.size > 0:
@@ -552,10 +633,12 @@ def _candidate_review_against_reference(
         and candidate_pool_summary.get("candidate_count_latent_anchor", 0) > 0
     )
     event_body_score = float(
-        0.45 * min(candidate_vs_outside_shift, 3.0)
-        + 0.25 * min(local_prominence / 4.0, 3.0)
-        + 0.20 * min(window_level_shift / 1.5, 3.0)
-        + 0.10 * min(max(post_anchor_ratio, 0.0), 1.0) * 3.0
+        0.28 * min(candidate_vs_outside_shift, 3.0)
+        + 0.18 * min(local_prominence / 4.0, 3.0)
+        + 0.12 * min(window_level_shift / 1.5, 3.0)
+        + 0.12 * min(max(post_anchor_ratio, 0.0), 1.0) * 3.0
+        + 0.16 * min(max(post_anchor_abnormal_ratio, 0.0), 1.0) * 3.0
+        + 0.14 * min(post_anchor_shift_vs_reference / 1.25, 3.0)
     )
     high_volatility_guard_applied = False
     if not usable_for_override:
@@ -641,6 +724,23 @@ def _candidate_review_against_reference(
         and anchor_source_tool == "detect_ruptures"
         and review_vote == "support"
     ):
+        dominant_anchor_signal = bool(
+            is_dominant_event is True
+            or dominance_ratio >= 1.15
+            or (
+                dominant_anchor_score > 0.0
+                and dominant_anchor_score >= secondary_score + 0.35
+            )
+        )
+        strong_reference_body = bool(
+            post_anchor_abnormal_ratio >= 0.52
+            or post_anchor_shift_vs_reference >= 1.0
+            or (
+                anchor_body_consistency >= 0.68
+                and post_anchor_ratio >= 0.56
+                and event_body_score >= 1.55
+            )
+        )
         strong_compact_regime_anchor = bool(
             candidate_span_width <= 12
             and edge_distance >= 1
@@ -648,11 +748,15 @@ def _candidate_review_against_reference(
             and local_prominence >= 6.5
             and candidate_vs_outside_shift >= 1.4
         )
-        if not strong_compact_regime_anchor:
+        if not (
+            strong_compact_regime_anchor
+            and dominant_anchor_signal
+            and (not requires_body_confirmation or strong_reference_body)
+        ):
             review_vote = "uncertain"
             reason = (
-                "Compact detect_ruptures segment is detector-backed but still too weak or too background-like to "
-                "keep as a final alarm without stronger local contrast."
+                "Compact detect_ruptures anchor is detector-backed, but sustained direct keep still needs a dominant "
+                "anchor plus clear abnormal continuation relative to the reference window."
             )
 
     if (
@@ -791,7 +895,12 @@ def _candidate_review_against_reference(
                 and observed_support_count >= 6
                 and local_prominence >= 3.8
                 and candidate_vs_outside_shift >= 0.7
-                and (window_level_shift >= 0.6 or peak_deviation >= 1.4 or event_body_score >= 1.35)
+                and (
+                    window_level_shift >= 0.6
+                    or peak_deviation >= 1.4
+                    or event_body_score >= 1.35
+                    or post_anchor_shift_vs_reference >= 0.95
+                )
                 and candidate_span_width <= 20
                 and post_anchor_ratio >= 0.5
             ):
@@ -806,7 +915,12 @@ def _candidate_review_against_reference(
                 and observed_support_count >= 5
                 and local_prominence >= 3.4
                 and candidate_vs_outside_shift >= 0.65
-                and (window_level_shift >= 0.5 or peak_deviation >= 1.25 or event_body_score >= 1.2)
+                and (
+                    window_level_shift >= 0.5
+                    or peak_deviation >= 1.25
+                    or event_body_score >= 1.2
+                    or post_anchor_shift_vs_reference >= 0.9
+                )
                 and candidate_span_width <= 18
                 and post_anchor_ratio >= 0.55
             ):
@@ -845,7 +959,12 @@ def _candidate_review_against_reference(
         and local_prominence >= 3.8
         and peak_deviation >= 1.0
         and candidate_vs_outside_shift >= 0.75
-        and (window_level_shift >= 0.5 or peak_deviation >= 1.25 or event_body_score >= 1.3)
+        and (
+            window_level_shift >= 0.5
+            or peak_deviation >= 1.25
+            or event_body_score >= 1.3
+            or post_anchor_shift_vs_reference >= 0.95
+        )
         and candidate_span_width <= 20
         and post_anchor_ratio >= 0.5
     ):
@@ -863,7 +982,12 @@ def _candidate_review_against_reference(
         and local_prominence >= 3.4
         and peak_deviation >= 0.95
         and candidate_vs_outside_shift >= 0.65
-        and (window_level_shift >= 0.45 or peak_deviation >= 1.15 or event_body_score >= 1.15)
+        and (
+            window_level_shift >= 0.45
+            or peak_deviation >= 1.15
+            or event_body_score >= 1.15
+            or post_anchor_shift_vs_reference >= 0.9
+        )
         and candidate_span_width <= 18
         and post_anchor_ratio >= 0.55
     ):
@@ -888,6 +1012,27 @@ def _candidate_review_against_reference(
             "Detector-backed event-body fragment is sustained enough inside the current window to justify an anomaly "
             "event alarm even though the whole-window reference shift is diffuse."
         )
+
+    if (
+        candidate_type == "regime_fragment_candidate"
+        and anchor_source_tool == "detect_ruptures"
+        and supporting_tool_count >= 2
+        and body_confirmed_by
+        and review_vote == "uncertain"
+    ):
+        if (
+            candidate_span_width <= 22
+            and observed_support_count >= 6
+            and post_anchor_ratio >= 0.56
+            and post_anchor_abnormal_ratio >= 0.5
+            and post_anchor_shift_vs_reference >= 0.9
+            and anchor_body_consistency >= 0.65
+        ):
+            review_vote = "support"
+            reason = (
+                "Structured detect_ruptures anchor is confirmed by a sustained detect_mean_shift body and remains "
+                "abnormal relative to the reference baseline."
+            )
 
     is_short_direct_burst = bool(
         candidate_type in {"final_reported_span", "raw_verdict_span"}
@@ -930,6 +1075,10 @@ def _candidate_review_against_reference(
         reason_codes.append("multi_candidate_conflict")
     if anchor_source_tool == "detect_ruptures" and "High-volatility window" in str(reason):
         reason_codes.append("high_volatility_negative_window")
+    if anchor_source_tool == "detect_ruptures" and "dominant anchor plus clear abnormal continuation" in str(reason):
+        reason_codes.append("anchor_without_body_confirmation")
+    if supporting_tool_count >= 2 and body_confirmed_by and review_vote == "support":
+        reason_codes.append("anchor_body_confirmed")
 
     return {
         "candidate_id": candidate_record.get("candidate_id", ""),
@@ -945,6 +1094,9 @@ def _candidate_review_against_reference(
         "supporting_tool_count": int(supporting_tool_count),
         "regime_side": regime_side,
         "post_anchor_ratio": float(post_anchor_ratio),
+        "post_anchor_abnormal_ratio": float(post_anchor_abnormal_ratio),
+        "post_anchor_shift_vs_reference": float(post_anchor_shift_vs_reference),
+        "anchor_body_consistency": float(anchor_body_consistency),
         "event_body_score": float(event_body_score),
         "peak_deviation_vs_reference": peak_deviation,
         "window_level_shift_vs_reference": window_level_shift,
@@ -1170,19 +1322,27 @@ def _recommend_from_reviews(
             "suppressed_formal_span": 2,
             "raw_verdict_span": 3,
         }
+        supporting_tool_count = int(item.get("supporting_tool_count") or 0)
         observed_support_count = int(item.get("observed_support_count") or 0)
         candidate_vs_outside_shift = _safe_float(item.get("candidate_vs_outside_shift"))
         event_body_score = _safe_float(item.get("event_body_score"))
         post_anchor_ratio = _safe_float(item.get("post_anchor_ratio"))
+        post_anchor_abnormal_ratio = _safe_float(item.get("post_anchor_abnormal_ratio"))
+        post_anchor_shift_vs_reference = _safe_float(item.get("post_anchor_shift_vs_reference"))
+        anchor_body_consistency = _safe_float(item.get("anchor_body_consistency"))
         candidate_span_width = int(item.get("candidate_span_width") or max(observed_support_count, 1))
         compactness_rank = candidate_span_width
         if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
             compactness_rank = -observed_support_count
         return (
             type_order.get(str(item.get("candidate_type", "") or ""), 99),
+            -supporting_tool_count,
             _regime_side_rank(item),
             -_vote_rank(item),
             -event_body_score,
+            -post_anchor_abnormal_ratio,
+            -post_anchor_shift_vs_reference,
+            -anchor_body_consistency,
             -post_anchor_ratio,
             -candidate_vs_outside_shift,
             compactness_rank,
@@ -1208,6 +1368,14 @@ def _recommend_from_reviews(
             and anchor_source_tool == "detect_zscore"
             and observed_support_count <= 6
             and (local_prominence < 10.0 or window_level_shift < 4.5)
+        ) or bool(
+            basis_type == "direct_evidence"
+            and anchor_source_tool == "detect_ruptures"
+            and (
+                _safe_float(item.get("post_anchor_abnormal_ratio")) < 0.5
+                or _safe_float(item.get("post_anchor_shift_vs_reference")) < 0.9
+                or _safe_float(item.get("anchor_body_consistency")) < 0.62
+            )
         )
 
     def _choose_best_supported_candidate(items: List[CandidateReview]) -> Optional[CandidateReview]:
@@ -1230,7 +1398,9 @@ def _recommend_from_reviews(
         ranked = sorted(
             supported_ruptures,
             key=lambda item: (
+                -int(item.get("supporting_tool_count") or 0),
                 -_safe_float(item.get("event_body_score")),
+                -_safe_float(item.get("post_anchor_abnormal_ratio")),
                 -_safe_float(item.get("candidate_vs_outside_shift")),
                 -_safe_float(item.get("peak_deviation_vs_reference")),
                 int(item.get("candidate_span_width") or 999),
@@ -1239,6 +1409,10 @@ def _recommend_from_reviews(
         top = ranked[0]
         second = ranked[1]
         dominant = bool(
+            int(top.get("supporting_tool_count") or 0) >= int(second.get("supporting_tool_count") or 0) + 1
+            or _safe_float(top.get("post_anchor_abnormal_ratio"))
+            >= (_safe_float(second.get("post_anchor_abnormal_ratio")) + 0.18)
+            or
             _safe_float(top.get("event_body_score")) >= (_safe_float(second.get("event_body_score")) + 0.45)
             or _safe_float(top.get("candidate_vs_outside_shift"))
             >= (_safe_float(second.get("candidate_vs_outside_shift")) + 0.35)
@@ -1298,6 +1472,12 @@ def _recommend_from_reviews(
         max_final_peak = max(_safe_float(item.get("peak_deviation_vs_reference")) for item in final_reviews)
         max_final_prominence = max(_safe_float(item.get("local_prominence")) for item in final_reviews)
         if str(best_supported.get("regime_side", "") or "") == "post_change":
+            if (
+                int(best_supported.get("supporting_tool_count") or 0) >= 2
+                and _safe_float(best_supported.get("post_anchor_abnormal_ratio")) >= 0.5
+                and _safe_float(best_supported.get("anchor_body_consistency")) >= 0.62
+            ):
+                return True
             if best_shift >= max_final_shift and best_prominence >= max_final_prominence:
                 return True
         return bool(

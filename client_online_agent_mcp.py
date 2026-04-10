@@ -25,8 +25,10 @@ from mcp_server.config.runtime_defaults import DEFAULT_WINDOW_POINTS
 from mcp_server.tool_semantics import (
     PRIMARY_ROUTING_DETECTORS,
     get_tool_semantic,
+    tool_is_sustained_body_confirmer,
     tool_prefers_regime_fragment,
     tool_prefers_top_point_fragment,
+    tool_requires_body_confirmation,
     tool_is_sustained_anchor_detector,
 )
 from mcp_server.tools.preprocess.interpolate import pre_resample as _LOCAL_PRE_RESAMPLE
@@ -69,6 +71,18 @@ DEFAULT_KPI_CASES: Dict[str, str] = {
 }
 
 WINDOW_GT_MIN_CONTIGUOUS_POINTS = 3
+
+
+# ============================================================
+# Prompt loader
+# ============================================================
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        if value is None:
+            return float(default)
+        return float(value)
+    except Exception:
+        return float(default)
 
 
 # ============================================================
@@ -1766,6 +1780,7 @@ def _build_regime_fragment_candidate(
     tool_name = str(event_record.get("tool_name", "") or "")
     if not tool_prefers_regime_fragment(tool_name):
         return None
+    semantic = get_tool_semantic(tool_name) or {}
     event_span = event_record.get("span")
     if not isinstance(event_span, list) or len(event_span) < 2:
         return None
@@ -1851,6 +1866,26 @@ def _build_regime_fragment_candidate(
         event_score = float(event_score) if event_score is not None else None
     except Exception:
         event_score = None
+    support_strength = {
+        "primary_score": event_score,
+        "primary_z": None,
+        "primary_threshold": None,
+        "exceed_count": None,
+        "exceed_ratio": None,
+        "anchor_role": "structured_anchor" if tool_requires_body_confirmation(tool_name) else "sustained_anchor",
+        "body_role": None,
+        "body_confirmed_by": [],
+        "body_support_score": None,
+        "dominant_anchor_score": event_score,
+        "is_dominant_event": (
+            bool(event_details.get("is_dominant_event"))
+            if event_details.get("is_dominant_event") is not None
+            else None
+        ),
+        "dominance_ratio": event_details.get("dominance_ratio"),
+        "secondary_score": event_details.get("secondary_score"),
+        "requires_body_confirmation": bool(semantic.get("requires_body_confirmation")),
+    }
 
     return _make_candidate_record(
         candidate_id=f"latent_regime_{tool_name}_{span[0]}_{span[1]}",
@@ -1863,13 +1898,7 @@ def _build_regime_fragment_candidate(
         anchor_top_point=event_anchor_idx,
         supporting_tools=[tool_name],
         basis_type="regime_fragment_restoration",
-        support_strength={
-            "primary_score": event_score,
-            "primary_z": None,
-            "primary_threshold": None,
-            "exceed_count": None,
-            "exceed_ratio": None,
-        },
+        support_strength=support_strength,
         observed_support_count=observed_support_count,
         eligible_review_actions=["restore", "adjust_boundary"],
         support_reason="Detector-backed short regime fragment remains available as a latent candidate for secondary review.",
@@ -1891,6 +1920,8 @@ def _build_window_body_candidate_from_top_point(
         return None
     tool_name = str(top_point_record.get("tool_name", "") or "")
     if not tool_prefers_regime_fragment(tool_name):
+        return None
+    if tool_requires_body_confirmation(tool_name):
         return None
     try:
         anchor_idx = int(top_point_record.get("t_index"))
@@ -2021,6 +2052,10 @@ def _build_window_body_candidate_from_top_point(
             "primary_threshold": None,
             "exceed_count": None,
             "exceed_ratio": None,
+            "anchor_role": None,
+            "body_role": "event_body_confirmation" if tool_is_sustained_body_confirmer(tool_name) else "sustained_body",
+            "body_confirmed_by": [tool_name] if tool_is_sustained_body_confirmer(tool_name) else [],
+            "body_support_score": top_point_record.get("score"),
         },
         observed_support_count=observed_support_count,
         eligible_review_actions=["restore", "adjust_boundary"],
@@ -2074,6 +2109,7 @@ def _build_regime_fragment_candidates_from_top_point(
     tool_name = str(top_point_record.get("tool_name", "") or "")
     if not tool_prefers_regime_fragment(tool_name):
         return []
+    semantic = get_tool_semantic(tool_name) or {}
     try:
         anchor_idx = int(top_point_record.get("t_index"))
     except Exception:
@@ -2200,6 +2236,11 @@ def _build_regime_fragment_candidates_from_top_point(
                     "primary_threshold": None,
                     "exceed_count": None,
                     "exceed_ratio": None,
+                    "anchor_role": "structured_anchor" if tool_requires_body_confirmation(tool_name) else "sustained_anchor",
+                    "body_role": "event_body_confirmation" if tool_is_sustained_body_confirmer(tool_name) else None,
+                    "body_confirmed_by": [tool_name] if tool_is_sustained_body_confirmer(tool_name) else [],
+                    "body_support_score": top_point_record.get("score") if tool_is_sustained_body_confirmer(tool_name) else None,
+                    "requires_body_confirmation": bool(semantic.get("requires_body_confirmation")),
                 },
                 observed_support_count=observed_support_count,
                 eligible_review_actions=["restore", "adjust_boundary"],
@@ -2208,6 +2249,9 @@ def _build_regime_fragment_candidates_from_top_point(
                 regime_side=regime_side,
             )
         )
+
+    if tool_requires_body_confirmation(tool_name):
+        return out
 
     preferred_side = "post_change"
     preferred_indices = post_indices if preferred_side == "post_change" else list(reversed(pre_indices_desc))
@@ -2271,6 +2315,10 @@ def _build_regime_fragment_candidates_from_top_point(
                                 "primary_threshold": None,
                                 "exceed_count": None,
                                 "exceed_ratio": None,
+                                "anchor_role": None,
+                                "body_role": "event_body_confirmation" if tool_is_sustained_body_confirmer(tool_name) else "sustained_body",
+                                "body_confirmed_by": [tool_name] if tool_is_sustained_body_confirmer(tool_name) else [],
+                                "body_support_score": top_point_record.get("score"),
                             },
                             observed_support_count=observed_support_count,
                             eligible_review_actions=["restore", "adjust_boundary"],
@@ -2283,6 +2331,216 @@ def _build_regime_fragment_candidates_from_top_point(
                         )
                     )
     return out
+
+
+def _build_anchor_confirmed_body_candidate(
+    *,
+    candidate_records: List[Dict[str, Any]],
+    observed_mask_window: np.ndarray,
+    existing_span_keys: set[Tuple[int, int]],
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> Optional[Dict[str, Any]]:
+    def _as_span(item: Dict[str, Any]) -> Optional[List[int]]:
+        span = item.get("candidate_span")
+        if not isinstance(span, list) or len(span) < 2:
+            return None
+        try:
+            return [int(span[0]), int(span[1])]
+        except Exception:
+            return None
+
+    def _span_gap(a: List[int], b: List[int]) -> int:
+        if a[1] < b[0]:
+            return int(b[0] - a[1])
+        if b[1] < a[0]:
+            return int(a[0] - b[1])
+        return 0
+
+    anchor_candidates: List[Dict[str, Any]] = []
+    body_candidates: List[Dict[str, Any]] = []
+    for item in candidate_records:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
+            continue
+        tool_name = str(item.get("anchor_source_tool", "") or "")
+        if tool_name == "detect_ruptures":
+            anchor_candidates.append(item)
+        elif tool_is_sustained_body_confirmer(tool_name):
+            body_candidates.append(item)
+
+    if not anchor_candidates or not body_candidates:
+        return None
+
+    best_pair: Optional[Tuple[Dict[str, Any], Dict[str, Any], Tuple[Any, ...]]] = None
+    for anchor_candidate in anchor_candidates:
+        anchor_span = _as_span(anchor_candidate)
+        if anchor_span is None:
+            continue
+        anchor_top_point = anchor_candidate.get("anchor_top_point")
+        try:
+            anchor_top_point = int(anchor_top_point) if anchor_top_point is not None else int((anchor_span[0] + anchor_span[1]) // 2)
+        except Exception:
+            anchor_top_point = int((anchor_span[0] + anchor_span[1]) // 2)
+
+        anchor_strength = anchor_candidate.get("support_strength", {})
+        if not isinstance(anchor_strength, dict):
+            anchor_strength = {}
+        if anchor_strength.get("is_dominant_event") is False:
+            continue
+
+        for body_candidate in body_candidates:
+            body_span = _as_span(body_candidate)
+            if body_span is None:
+                continue
+            body_top_point = body_candidate.get("anchor_top_point")
+            try:
+                body_top_point = int(body_top_point) if body_top_point is not None else None
+            except Exception:
+                body_top_point = None
+
+            gap = _span_gap(anchor_span, body_span)
+            if gap > 4:
+                continue
+            if body_span[1] < anchor_span[0]:
+                continue
+            if body_top_point is not None and abs(int(body_top_point) - int(anchor_top_point)) > 6:
+                continue
+            if body_span[1] <= anchor_span[1]:
+                continue
+
+            body_strength = body_candidate.get("support_strength", {})
+            if not isinstance(body_strength, dict):
+                body_strength = {}
+
+            merged_span = [int(min(anchor_span[0], body_span[0])), int(max(anchor_span[1], body_span[1]))]
+            merged_span = _clip_span_to_anchor_budget(
+                merged_span,
+                observed_mask_window,
+                anchor_idx=int(anchor_top_point),
+                min_observed=6,
+                max_observed=20,
+                prefer_post=True,
+            )
+            if merged_span is None:
+                continue
+            merged_span = _ensure_post_anchor_majority(
+                merged_span,
+                observed_mask_window,
+                anchor_idx=int(anchor_top_point),
+                min_observed=6,
+                max_observed=20,
+                required_ratio=0.62,
+            ) or merged_span
+            normalized_spans, _warnings = _normalize_predicted_spans_no_merge([merged_span], window_points=window_points)
+            if len(normalized_spans) != 1:
+                continue
+            merged_span = normalized_spans[0]
+            merged_key = _span_key(merged_span)
+            if merged_key in existing_span_keys:
+                continue
+            observed_support_count = _count_observed_points_between(observed_mask_window, merged_span[0], merged_span[1])
+            if observed_support_count < 6 or observed_support_count > 20:
+                continue
+
+            body_support_score = _safe_float(body_strength.get("primary_score"))
+            anchor_score = _safe_float(anchor_strength.get("primary_score"))
+            ranking = (
+                -observed_support_count,
+                -_safe_float(anchor_strength.get("dominance_ratio"), 0.0),
+                -(anchor_score + body_support_score),
+                gap,
+            )
+            pair = (anchor_candidate, body_candidate, ranking)
+            if best_pair is None or ranking < best_pair[2]:
+                best_pair = pair
+
+    if best_pair is None:
+        return None
+
+    anchor_candidate, body_candidate, _ranking = best_pair
+    anchor_span = _as_span(anchor_candidate)
+    body_span = _as_span(body_candidate)
+    if anchor_span is None or body_span is None:
+        return None
+    anchor_top_point = anchor_candidate.get("anchor_top_point")
+    try:
+        anchor_top_point = int(anchor_top_point) if anchor_top_point is not None else int((anchor_span[0] + anchor_span[1]) // 2)
+    except Exception:
+        anchor_top_point = int((anchor_span[0] + anchor_span[1]) // 2)
+    merged_span = [int(min(anchor_span[0], body_span[0])), int(max(anchor_span[1], body_span[1]))]
+    merged_span = _clip_span_to_anchor_budget(
+        merged_span,
+        observed_mask_window,
+        anchor_idx=int(anchor_top_point),
+        min_observed=6,
+        max_observed=20,
+        prefer_post=True,
+    )
+    if merged_span is None:
+        return None
+    merged_span = _ensure_post_anchor_majority(
+        merged_span,
+        observed_mask_window,
+        anchor_idx=int(anchor_top_point),
+        min_observed=6,
+        max_observed=20,
+        required_ratio=0.62,
+    ) or merged_span
+    normalized_spans, _warnings = _normalize_predicted_spans_no_merge([merged_span], window_points=window_points)
+    if len(normalized_spans) != 1:
+        return None
+    merged_span = normalized_spans[0]
+    merged_key = _span_key(merged_span)
+    if merged_key in existing_span_keys:
+        return None
+
+    anchor_strength = anchor_candidate.get("support_strength", {})
+    body_strength = body_candidate.get("support_strength", {})
+    if not isinstance(anchor_strength, dict):
+        anchor_strength = {}
+    if not isinstance(body_strength, dict):
+        body_strength = {}
+
+    observed_support_count = _count_observed_points_between(observed_mask_window, merged_span[0], merged_span[1])
+    if observed_support_count < 6 or observed_support_count > 20:
+        return None
+
+    return _make_candidate_record(
+        candidate_id=f"latent_anchor_body_detect_ruptures_{merged_span[0]}_{merged_span[1]}",
+        candidate_type="regime_fragment_candidate",
+        candidate_span=merged_span,
+        candidate_source_level="latent_anchor",
+        anchor_kind="event_span",
+        anchor_source_tool="detect_ruptures",
+        anchor_span=anchor_span,
+        anchor_top_point=anchor_top_point,
+        supporting_tools=["detect_ruptures", "detect_mean_shift"],
+        basis_type="regime_fragment_restoration",
+        support_strength={
+            "primary_score": anchor_strength.get("primary_score"),
+            "primary_z": anchor_strength.get("primary_z"),
+            "primary_threshold": None,
+            "exceed_count": None,
+            "exceed_ratio": None,
+            "anchor_role": "structured_anchor",
+            "body_role": "confirmed_body",
+            "body_confirmed_by": ["detect_mean_shift"],
+            "body_support_score": body_strength.get("primary_score"),
+            "dominant_anchor_score": anchor_strength.get("primary_score"),
+            "dominance_ratio": anchor_strength.get("dominance_ratio"),
+            "is_dominant_event": anchor_strength.get("is_dominant_event"),
+            "requires_body_confirmation": True,
+        },
+        observed_support_count=observed_support_count,
+        eligible_review_actions=["restore", "adjust_boundary"],
+        support_reason=(
+            "Structured detect_ruptures anchor is corroborated by a nearby detect_mean_shift sustained body, so "
+            "secondary review may restore this merged event-body candidate."
+        ),
+        review_priority=0,
+        regime_side="post_change",
+    )
 
 
 def _build_secondary_review_candidate_pool(
@@ -2462,6 +2720,16 @@ def _build_secondary_review_candidate_pool(
             existing_anchor_keys.add(
                 (str(latent_candidate.get("anchor_source_tool", "") or ""), int(latent_candidate["anchor_top_point"]))
             )
+
+    merged_body_candidate = _build_anchor_confirmed_body_candidate(
+        candidate_records=candidate_records,
+        observed_mask_window=observed_mask_window,
+        existing_span_keys=existing_span_keys,
+        window_points=window_points,
+    )
+    if merged_body_candidate is not None:
+        candidate_records.append(merged_body_candidate)
+        existing_span_keys.add(_span_key(merged_body_candidate["candidate_span"]))
 
     pool_summary = {
         "candidate_count_total": int(len(candidate_records)),
