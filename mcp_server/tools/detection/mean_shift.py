@@ -70,7 +70,7 @@ def mean_shift_window(
     X2 = _to_2d(X)
     T, N = X2.shape
     if N != 1:
-        raise ValueError("detect_mean_shift 当前严格要求单指标输入 (N=1)。")
+        raise ValueError("detect_mean_shift currently requires univariate input (N=1).")
     if T < 6:
         raise ValueError("X must have at least 6 rows for mean-shift detection.")
 

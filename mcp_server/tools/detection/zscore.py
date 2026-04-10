@@ -93,7 +93,7 @@ def zscore_window(
     X2 = _to_2d(X)
     T, N = X2.shape
     if N != 1:
-        raise ValueError("detect_zscore 当前严格要求单指标输入 (N=1)。")
+        raise ValueError("detect_zscore currently requires univariate input (N=1).")
     if T < 3:
         raise ValueError("X must have at least 3 rows for detection.")
 

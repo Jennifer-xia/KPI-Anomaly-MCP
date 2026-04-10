@@ -17,8 +17,8 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
   - Preprocessing is NOT your decision. The series you see is already the client-owned detector-ready analysis view.
   - If the signal shows a single-point spike or an ultra-short burst: use `detect_zscore`.
   - If the signal shows one clear compact abnormal subsequence or local shape break that is not just a plain spike and not a sparse isolated-point pattern: use `detect_matrix_profile`.
-  - If the signal shows a structured sustained break, level shift, plateau, or a clear compact regime anchor: prefer `detect_ruptures`.
-  - If the signal shows a weaker but persistent offset or diffuse sustained shift without a crisp structural break: prefer `detect_mean_shift`.
+  - If the signal shows a structured sustained break, level shift, plateau, or a clear compact regime anchor: prefer `detect_ruptures` as the anchor-first detector.
+  - If the signal shows a weaker but persistent offset or diffuse sustained shift without a crisp structural break: prefer `detect_mean_shift` as the body-confirmation detector.
   - If the signal looks like piecewise trend breakage best judged from forecast residuals: use `detect_prophet`.
 * **[Phase 3: Cross-Validation]** Optional and conservative. If first-round evidence is still conflicting, too weak, or leaves no credible anchored candidate, call one complementary detector or classifier. Do not default to broad multi-detector probing.
 * **[Phase 4: Seasonal Reference Review]** Mandatory final review step. Call `review_seasonal_reference` exactly once before the verdict. Use it to compare the current 2-hour window against the fixed same-KPI reference day and decide whether the first-stage candidate result should be kept, rejected, restored from the candidate pool, or lightly boundary-adjusted.
@@ -59,6 +59,7 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - Then decide whether a kept evidence span should be shoulder-expanded.
    - Then, only if no formal evidence span exists, consider top-point reconstruction.
    - For `detect_ruptures`, only exact detector-returned event spans should stay `direct_evidence`. Compact fragments carved from a longer ruptures segment should be restored as `regime_fragment_restoration`, not rewritten as fresh direct evidence.
+   - For sustained anomalies, prefer an anchored body-restoration candidate confirmed by `detect_mean_shift` over keeping a short compact `detect_ruptures` anchor when the reference baseline clearly supports the longer post-change body.
    - For `detect_matrix_profile`, prefer the exact compact detector event span as `direct_evidence` only when the local contrast is clearly strong. If several discord-like spans appear in the same window, default to caution rather than reporting all of them.
    - If a detector-backed latent regime fragment candidate is present, prefer regime-fragment restoration over inventing a long top-point reconstruction span.
    - If the current first-stage final result is just a weak short spike, but review supports a stronger detector-backed regime fragment candidate that better matches the event body, prefer the regime-fragment candidate instead of keeping the weaker spike final.

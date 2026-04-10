@@ -1580,6 +1580,77 @@ def _lookup_top_point_record(
     return None
 
 
+def _get_primary_detect_ruptures_anchor_hint(
+    evidence_catalog: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    best_event: Optional[Tuple[Tuple[Any, ...], Dict[str, Any]]] = None
+    for record in evidence_catalog.get("event_records", []):
+        if not isinstance(record, dict):
+            continue
+        if str(record.get("tool_name", "") or "").strip() != "detect_ruptures":
+            continue
+        span = record.get("span")
+        if not (isinstance(span, list) and len(span) >= 2):
+            continue
+        try:
+            normalized_span = [int(span[0]), int(span[1])]
+        except Exception:
+            continue
+        details = record.get("details") if isinstance(record.get("details"), dict) else {}
+        top_point_index = record.get("top_point_index")
+        try:
+            top_point_index = int(top_point_index) if top_point_index is not None else int(
+                (normalized_span[0] + normalized_span[1]) // 2
+            )
+        except Exception:
+            top_point_index = int((normalized_span[0] + normalized_span[1]) // 2)
+        is_dominant = bool(details.get("is_dominant_event"))
+        dominance_ratio = _safe_float(details.get("dominance_ratio"))
+        primary_score = _safe_float(record.get("score"))
+        ranking = (
+            0 if is_dominant else 1,
+            -dominance_ratio,
+            -primary_score,
+            int(max(1, normalized_span[1] - normalized_span[0] + 1)),
+        )
+        payload = {
+            "anchor_span": normalized_span,
+            "anchor_top_point": int(top_point_index),
+            "is_dominant_event": is_dominant,
+            "dominance_ratio": dominance_ratio,
+            "primary_score": primary_score,
+        }
+        if best_event is None or ranking < best_event[0]:
+            best_event = (ranking, payload)
+    if best_event is not None:
+        return best_event[1]
+
+    best_top_point: Optional[Tuple[Tuple[Any, ...], Dict[str, Any]]] = None
+    for record in evidence_catalog.get("top_points", []):
+        if not isinstance(record, dict):
+            continue
+        if str(record.get("tool_name", "") or "").strip() != "detect_ruptures":
+            continue
+        try:
+            top_point_index = int(record.get("t_index"))
+        except Exception:
+            continue
+        ranking = (
+            int(record.get("top_point_rank") or 999),
+            -_safe_float(record.get("score")),
+        )
+        payload = {
+            "anchor_span": [int(top_point_index), int(top_point_index)],
+            "anchor_top_point": int(top_point_index),
+            "is_dominant_event": int(record.get("top_point_rank") or 999) == 0,
+            "dominance_ratio": 0.0,
+            "primary_score": _safe_float(record.get("score")),
+        }
+        if best_top_point is None or ranking < best_top_point[0]:
+            best_top_point = (ranking, payload)
+    return best_top_point[1] if best_top_point is not None else None
+
+
 def _make_candidate_record(
     *,
     candidate_id: str,
@@ -1773,12 +1844,15 @@ def _build_regime_fragment_candidate(
     values_window: np.ndarray,
     observed_mask_window: np.ndarray,
     existing_span_keys: set[Tuple[int, int]],
+    structured_anchor_hint: Optional[Dict[str, Any]] = None,
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> Optional[Dict[str, Any]]:
     if not isinstance(event_record, dict):
         return None
     tool_name = str(event_record.get("tool_name", "") or "")
     if not tool_prefers_regime_fragment(tool_name):
+        return None
+    if tool_is_sustained_body_confirmer(tool_name) and structured_anchor_hint is not None:
         return None
     semantic = get_tool_semantic(tool_name) or {}
     event_span = event_record.get("span")
@@ -1914,6 +1988,7 @@ def _build_window_body_candidate_from_top_point(
     observed_mask_window: np.ndarray,
     existing_span_keys: set[Tuple[int, int]],
     existing_anchor_keys: set[Tuple[str, int]],
+    structured_anchor_hint: Optional[Dict[str, Any]] = None,
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> Optional[Dict[str, Any]]:
     if not isinstance(top_point_record, dict):
@@ -1922,6 +1997,8 @@ def _build_window_body_candidate_from_top_point(
     if not tool_prefers_regime_fragment(tool_name):
         return None
     if tool_requires_body_confirmation(tool_name):
+        return None
+    if tool_is_sustained_body_confirmer(tool_name) and structured_anchor_hint is not None:
         return None
     try:
         anchor_idx = int(top_point_record.get("t_index"))
@@ -2053,8 +2130,8 @@ def _build_window_body_candidate_from_top_point(
             "exceed_count": None,
             "exceed_ratio": None,
             "anchor_role": None,
-            "body_role": "event_body_confirmation" if tool_is_sustained_body_confirmer(tool_name) else "sustained_body",
-            "body_confirmed_by": [tool_name] if tool_is_sustained_body_confirmer(tool_name) else [],
+            "body_role": "body_support" if tool_is_sustained_body_confirmer(tool_name) else "sustained_body",
+            "body_confirmed_by": [],
             "body_support_score": top_point_record.get("score"),
         },
         observed_support_count=observed_support_count,
@@ -2102,6 +2179,7 @@ def _build_regime_fragment_candidates_from_top_point(
     observed_mask_window: np.ndarray,
     existing_span_keys: set[Tuple[int, int]],
     existing_anchor_keys: set[Tuple[str, int]],
+    structured_anchor_hint: Optional[Dict[str, Any]] = None,
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> List[Dict[str, Any]]:
     if not isinstance(top_point_record, dict):
@@ -2124,6 +2202,34 @@ def _build_regime_fragment_candidates_from_top_point(
                 return []
         except Exception:
             return []
+
+    structured_anchor_span: Optional[List[int]] = None
+    structured_anchor_top_point: Optional[int] = None
+    if tool_is_sustained_body_confirmer(tool_name) and structured_anchor_hint is not None:
+        hint_span = structured_anchor_hint.get("anchor_span")
+        if isinstance(hint_span, list) and len(hint_span) >= 2:
+            try:
+                structured_anchor_span = [int(hint_span[0]), int(hint_span[1])]
+            except Exception:
+                structured_anchor_span = None
+        try:
+            structured_anchor_top_point = (
+                int(structured_anchor_hint.get("anchor_top_point"))
+                if structured_anchor_hint.get("anchor_top_point") is not None
+                else None
+            )
+        except Exception:
+            structured_anchor_top_point = None
+        if structured_anchor_top_point is not None and abs(int(anchor_idx) - int(structured_anchor_top_point)) > 12:
+            return []
+        if structured_anchor_span is not None:
+            anchor_gap = 0
+            if int(anchor_idx) < int(structured_anchor_span[0]):
+                anchor_gap = int(structured_anchor_span[0]) - int(anchor_idx)
+            elif int(anchor_idx) > int(structured_anchor_span[1]):
+                anchor_gap = int(anchor_idx) - int(structured_anchor_span[1])
+            if anchor_gap > 10:
+                return []
 
     values = np.asarray(values_window, dtype=float).reshape(-1)
     observed = np.asarray(observed_mask_window, dtype=np.int32).reshape(-1)
@@ -2169,7 +2275,9 @@ def _build_regime_fragment_candidates_from_top_point(
         return []
 
     side_specs: List[Tuple[str, List[int], float, float, str]] = []
-    if tool_name != "detect_ruptures":
+    if tool_name != "detect_ruptures" and not (
+        tool_is_sustained_body_confirmer(tool_name) and structured_anchor_hint is not None
+    ):
         side_specs.append(
             (
                 "pre_change",
@@ -2218,6 +2326,19 @@ def _build_regime_fragment_candidates_from_top_point(
         if observed_support_count < 4 or observed_support_count > 24:
             continue
 
+        if tool_is_sustained_body_confirmer(tool_name) and structured_anchor_span is not None:
+            span_gap = 0
+            if int(candidate_span[1]) < int(structured_anchor_span[0]):
+                span_gap = int(structured_anchor_span[0]) - int(candidate_span[1])
+            elif int(structured_anchor_span[1]) < int(candidate_span[0]):
+                span_gap = int(candidate_span[0]) - int(structured_anchor_span[1])
+            if span_gap > 4:
+                continue
+            if regime_side != "post_change":
+                continue
+            if int(candidate_span[1]) <= int(structured_anchor_span[1]):
+                continue
+
         out.append(
             _make_candidate_record(
                 candidate_id=f"latent_regime_{tool_name}_tp_{anchor_idx}_{regime_side}",
@@ -2237,8 +2358,8 @@ def _build_regime_fragment_candidates_from_top_point(
                     "exceed_count": None,
                     "exceed_ratio": None,
                     "anchor_role": "structured_anchor" if tool_requires_body_confirmation(tool_name) else "sustained_anchor",
-                    "body_role": "event_body_confirmation" if tool_is_sustained_body_confirmer(tool_name) else None,
-                    "body_confirmed_by": [tool_name] if tool_is_sustained_body_confirmer(tool_name) else [],
+                    "body_role": "body_support" if tool_is_sustained_body_confirmer(tool_name) else None,
+                    "body_confirmed_by": [],
                     "body_support_score": top_point_record.get("score") if tool_is_sustained_body_confirmer(tool_name) else None,
                     "requires_body_confirmation": bool(semantic.get("requires_body_confirmation")),
                 },
@@ -2250,7 +2371,9 @@ def _build_regime_fragment_candidates_from_top_point(
             )
         )
 
-    if tool_requires_body_confirmation(tool_name):
+    if tool_requires_body_confirmation(tool_name) or (
+        tool_is_sustained_body_confirmer(tool_name) and structured_anchor_hint is not None
+    ):
         return out
 
     preferred_side = "post_change"
@@ -2316,8 +2439,8 @@ def _build_regime_fragment_candidates_from_top_point(
                                 "exceed_count": None,
                                 "exceed_ratio": None,
                                 "anchor_role": None,
-                                "body_role": "event_body_confirmation" if tool_is_sustained_body_confirmer(tool_name) else "sustained_body",
-                                "body_confirmed_by": [tool_name] if tool_is_sustained_body_confirmer(tool_name) else [],
+                                "body_role": "body_support" if tool_is_sustained_body_confirmer(tool_name) else "sustained_body",
+                                "body_confirmed_by": [],
                                 "body_support_score": top_point_record.get("score"),
                             },
                             observed_support_count=observed_support_count,
@@ -2338,6 +2461,7 @@ def _build_anchor_confirmed_body_candidate(
     candidate_records: List[Dict[str, Any]],
     observed_mask_window: np.ndarray,
     existing_span_keys: set[Tuple[int, int]],
+    structured_anchor_hint: Optional[Dict[str, Any]] = None,
     window_points: int = DEFAULT_WINDOW_POINTS,
 ) -> Optional[Dict[str, Any]]:
     def _as_span(item: Dict[str, Any]) -> Optional[List[int]]:
@@ -2355,6 +2479,24 @@ def _build_anchor_confirmed_body_candidate(
         if b[1] < a[0]:
             return int(a[0] - b[1])
         return 0
+
+    hint_span: Optional[List[int]] = None
+    hint_top_point: Optional[int] = None
+    if structured_anchor_hint is not None:
+        raw_hint_span = structured_anchor_hint.get("anchor_span")
+        if isinstance(raw_hint_span, list) and len(raw_hint_span) >= 2:
+            try:
+                hint_span = [int(raw_hint_span[0]), int(raw_hint_span[1])]
+            except Exception:
+                hint_span = None
+        try:
+            hint_top_point = (
+                int(structured_anchor_hint.get("anchor_top_point"))
+                if structured_anchor_hint.get("anchor_top_point") is not None
+                else None
+            )
+        except Exception:
+            hint_top_point = None
 
     anchor_candidates: List[Dict[str, Any]] = []
     body_candidates: List[Dict[str, Any]] = []
@@ -2388,6 +2530,10 @@ def _build_anchor_confirmed_body_candidate(
             anchor_strength = {}
         if anchor_strength.get("is_dominant_event") is False:
             continue
+        if hint_top_point is not None and abs(int(anchor_top_point) - int(hint_top_point)) > 8:
+            continue
+        if hint_span is not None and _span_gap(anchor_span, hint_span) > 4:
+            continue
 
         for body_candidate in body_candidates:
             body_span = _as_span(body_candidate)
@@ -2400,11 +2546,11 @@ def _build_anchor_confirmed_body_candidate(
                 body_top_point = None
 
             gap = _span_gap(anchor_span, body_span)
-            if gap > 4:
+            if gap > 6:
                 continue
             if body_span[1] < anchor_span[0]:
                 continue
-            if body_top_point is not None and abs(int(body_top_point) - int(anchor_top_point)) > 6:
+            if body_top_point is not None and abs(int(body_top_point) - int(anchor_top_point)) > 8:
                 continue
             if body_span[1] <= anchor_span[1]:
                 continue
@@ -2419,7 +2565,7 @@ def _build_anchor_confirmed_body_candidate(
                 observed_mask_window,
                 anchor_idx=int(anchor_top_point),
                 min_observed=6,
-                max_observed=20,
+                max_observed=22,
                 prefer_post=True,
             )
             if merged_span is None:
@@ -2429,8 +2575,8 @@ def _build_anchor_confirmed_body_candidate(
                 observed_mask_window,
                 anchor_idx=int(anchor_top_point),
                 min_observed=6,
-                max_observed=20,
-                required_ratio=0.62,
+                max_observed=22,
+                required_ratio=0.58,
             ) or merged_span
             normalized_spans, _warnings = _normalize_predicted_spans_no_merge([merged_span], window_points=window_points)
             if len(normalized_spans) != 1:
@@ -2440,7 +2586,7 @@ def _build_anchor_confirmed_body_candidate(
             if merged_key in existing_span_keys:
                 continue
             observed_support_count = _count_observed_points_between(observed_mask_window, merged_span[0], merged_span[1])
-            if observed_support_count < 6 or observed_support_count > 20:
+            if observed_support_count < 6 or observed_support_count > 22:
                 continue
 
             body_support_score = _safe_float(body_strength.get("primary_score"))
@@ -2474,7 +2620,7 @@ def _build_anchor_confirmed_body_candidate(
         observed_mask_window,
         anchor_idx=int(anchor_top_point),
         min_observed=6,
-        max_observed=20,
+        max_observed=22,
         prefer_post=True,
     )
     if merged_span is None:
@@ -2484,8 +2630,8 @@ def _build_anchor_confirmed_body_candidate(
         observed_mask_window,
         anchor_idx=int(anchor_top_point),
         min_observed=6,
-        max_observed=20,
-        required_ratio=0.62,
+        max_observed=22,
+        required_ratio=0.58,
     ) or merged_span
     normalized_spans, _warnings = _normalize_predicted_spans_no_merge([merged_span], window_points=window_points)
     if len(normalized_spans) != 1:
@@ -2503,7 +2649,7 @@ def _build_anchor_confirmed_body_candidate(
         body_strength = {}
 
     observed_support_count = _count_observed_points_between(observed_mask_window, merged_span[0], merged_span[1])
-    if observed_support_count < 6 or observed_support_count > 20:
+    if observed_support_count < 6 or observed_support_count > 22:
         return None
 
     return _make_candidate_record(
@@ -2557,6 +2703,7 @@ def _build_secondary_review_candidate_pool(
     candidate_records: List[Dict[str, Any]] = []
     existing_span_keys: set[Tuple[int, int]] = set()
     existing_anchor_keys: set[Tuple[str, int]] = set()
+    primary_ruptures_anchor_hint = _get_primary_detect_ruptures_anchor_hint(evidence_catalog)
 
     raw_decision_by_span = {
         _span_key(item["reported_span"]): item
@@ -2681,6 +2828,7 @@ def _build_secondary_review_candidate_pool(
             observed_mask_window=observed_mask_window,
             existing_span_keys=existing_span_keys,
             existing_anchor_keys=existing_anchor_keys,
+            structured_anchor_hint=primary_ruptures_anchor_hint,
             window_points=window_points,
         )
         if body_candidate is not None:
@@ -2694,6 +2842,7 @@ def _build_secondary_review_candidate_pool(
             observed_mask_window=observed_mask_window,
             existing_span_keys=existing_span_keys,
             existing_anchor_keys=existing_anchor_keys,
+            structured_anchor_hint=primary_ruptures_anchor_hint,
             window_points=window_points,
         )
         for latent_candidate in latent_candidates:
@@ -2710,6 +2859,7 @@ def _build_secondary_review_candidate_pool(
             values_window=values_window,
             observed_mask_window=observed_mask_window,
             existing_span_keys=existing_span_keys,
+            structured_anchor_hint=primary_ruptures_anchor_hint,
             window_points=window_points,
         )
         if latent_candidate is None:
@@ -2725,6 +2875,7 @@ def _build_secondary_review_candidate_pool(
         candidate_records=candidate_records,
         observed_mask_window=observed_mask_window,
         existing_span_keys=existing_span_keys,
+        structured_anchor_hint=primary_ruptures_anchor_hint,
         window_points=window_points,
     )
     if merged_body_candidate is not None:
@@ -4073,22 +4224,22 @@ def _resolve_kpi_csv_path() -> Path:
     else:
         kpi_id = os.getenv("KPI_ID", "").strip()
         if not kpi_id:
-            raise ValueError("请通过 KPI_CSV_PATH 或 KPI_ID 指定要运行的单个 KPI CSV。")
+            raise ValueError("Specify a single KPI CSV by setting either KPI_CSV_PATH or KPI_ID.")
 
         date_str = os.getenv("KPI_DATE", "").strip() or DEFAULT_KPI_CASES.get(kpi_id, "")
         if not date_str:
-            raise ValueError(f"KPI_ID={kpi_id} 未配置默认异常日，请显式提供 KPI_DATE。")
+            raise ValueError(f"KPI_ID={kpi_id} does not have a configured default anomaly date; provide KPI_DATE explicitly.")
 
         csv_path = (kpi_root / kpi_id / f"{date_str}.csv").resolve()
 
     if csv_path.suffix.lower() != ".csv":
-        raise ValueError(f"KPI_CSV_PATH 必须指向单个 CSV 文件: {csv_path}")
+        raise ValueError(f"KPI_CSV_PATH must point to a single CSV file: {csv_path}")
 
     if kpi_root != csv_path and kpi_root not in csv_path.parents:
-        raise ValueError(f"KPI CSV 只允许从 {kpi_root} 下读取，当前路径非法: {csv_path}")
+        raise ValueError(f"KPI CSV files must be loaded from under {kpi_root}; illegal path: {csv_path}")
 
     if not csv_path.exists():
-        raise FileNotFoundError(f"找不到 KPI CSV 文件: {csv_path}")
+        raise FileNotFoundError(f"KPI CSV file was not found: {csv_path}")
 
     return csv_path
 
@@ -4100,12 +4251,12 @@ def _load_single_kpi_day_csv(csv_path: Path) -> Dict[str, Any]:
         fieldnames = reader.fieldnames or []
         required = {"timestamp", "value", "label", "KPI ID"}
         if not required.issubset(set(fieldnames)):
-            raise ValueError(f"CSV 列不完整: required={sorted(required)}, actual={fieldnames}")
+            raise ValueError(f"CSV columns are incomplete: required={sorted(required)}, actual={fieldnames}")
         for row in reader:
             rows.append(row)
 
     if not rows:
-        raise ValueError(f"CSV 为空: {csv_path}")
+        raise ValueError(f"CSV file is empty: {csv_path}")
 
     parsed_rows: List[Tuple[int, float, int, str]] = []
     for idx, row in enumerate(rows):
@@ -4115,20 +4266,20 @@ def _load_single_kpi_day_csv(csv_path: Path) -> Dict[str, Any]:
             label = int(float(row["label"]))
             kpi_id = str(row["KPI ID"]).strip()
         except Exception as exc:
-            raise ValueError(f"CSV 第 {idx + 2} 行解析失败: {exc}") from exc
+            raise ValueError(f"Failed to parse CSV row {idx + 2}: {exc}") from exc
         if label not in {0, 1}:
-            raise ValueError(f"CSV 第 {idx + 2} 行 label 非 0/1: {label}")
+            raise ValueError(f"CSV row {idx + 2} has an invalid label (expected 0 or 1): {label}")
         parsed_rows.append((ts_sec, value, label, kpi_id))
 
     parsed_rows.sort(key=lambda x: x[0])
 
     timestamps_sec = [row[0] for row in parsed_rows]
     if len(set(timestamps_sec)) != len(timestamps_sec):
-        raise ValueError(f"CSV 中存在重复 timestamp，当前版本不接受: {csv_path}")
+        raise ValueError(f"CSV contains duplicate timestamps, which this version does not accept: {csv_path}")
 
     kpi_ids = {row[3] for row in parsed_rows}
     if len(kpi_ids) != 1:
-        raise ValueError(f"CSV 中包含多个 KPI ID: {sorted(kpi_ids)}")
+        raise ValueError(f"CSV contains multiple KPI IDs: {sorted(kpi_ids)}")
 
     return {
         "kpi_id": parsed_rows[0][3],
@@ -4146,13 +4297,13 @@ def _densify_single_kpi_day(day_obj: Dict[str, Any]) -> Dict[str, Any]:
     labels = np.asarray(day_obj["labels"], dtype=np.int32).reshape(-1)
 
     if timestamps_sec.shape[0] != values.shape[0] or timestamps_sec.shape[0] != labels.shape[0]:
-        raise ValueError("timestamp/value/label 长度不一致。")
+        raise ValueError("timestamp/value/label lengths are inconsistent.")
 
     date_str = str(day_obj["date_str"])
     try:
         day_start_sec = int(datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=DEFAULT_KPI_TIMEZONE).timestamp())
     except Exception as exc:
-        raise ValueError(f"无法从文件名解析自然日日期: {date_str}") from exc
+        raise ValueError(f"Could not parse the calendar date from the file name: {date_str}") from exc
     dense_timestamps_sec = np.arange(
         day_start_sec,
         day_start_sec + DEFAULT_KPI_DAY_POINTS * DEFAULT_KPI_INTERVAL_SEC,
@@ -4167,7 +4318,7 @@ def _densify_single_kpi_day(day_obj: Dict[str, Any]) -> Dict[str, Any]:
     dense_lookup = {int(ts): idx for idx, ts in enumerate(dense_timestamps_sec.tolist())}
     for ts_sec, value, label in zip(timestamps_sec.tolist(), values[:, 0].tolist(), labels.tolist()):
         if ts_sec not in dense_lookup:
-            raise ValueError(f"timestamp 超出当前自然日 1440 点时间轴: {ts_sec}")
+            raise ValueError(f"Timestamp falls outside the current calendar-day 1440-point timeline: {ts_sec}")
         dense_idx = dense_lookup[ts_sec]
         dense_values[dense_idx, 0] = float(value)
         dense_labels[dense_idx] = int(label)
@@ -4210,7 +4361,7 @@ def _apply_observed_run_rule(
     labels_arr = np.asarray(labels_dense, dtype=np.int32).reshape(-1)
     observed_arr = np.asarray(observed_mask_dense, dtype=np.int32).reshape(-1)
     if labels_arr.shape != observed_arr.shape:
-        raise ValueError("labels_dense 与 observed_mask_dense 长度不一致。")
+        raise ValueError("labels_dense and observed_mask_dense have inconsistent lengths.")
 
     out = np.zeros_like(labels_arr, dtype=np.int32)
     current_run: List[int] = []
@@ -4240,7 +4391,7 @@ def _compute_masked_point_confusion_summary(
     gt = np.asarray(gt_labels_dense, dtype=np.int32).reshape(-1)
     mask = np.asarray(eval_mask_dense, dtype=np.int32).reshape(-1)
     if pred.shape != gt.shape or pred.shape != mask.shape:
-        raise ValueError("pred/gt/mask 长度不一致。")
+        raise ValueError("pred/gt/mask lengths are inconsistent.")
 
     valid = mask == 1
     summary = _new_confusion_summary()
@@ -5098,7 +5249,7 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
     num_complete_windows = total_points // DEFAULT_WINDOW_POINTS
     usable_points = num_complete_windows * DEFAULT_WINDOW_POINTS
     if num_complete_windows <= 0:
-        raise ValueError(f"单日 KPI 点数不足以形成一个完整窗口: total_points={total_points}")
+        raise ValueError(f"Single-day KPI points are insufficient to form one complete window: total_points={total_points}")
     if usable_points != total_points:
         values_dense = values_dense[:usable_points]
         labels_dense_raw = labels_dense_raw[:usable_points]

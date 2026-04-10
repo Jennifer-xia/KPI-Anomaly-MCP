@@ -377,14 +377,17 @@ def detect_zscore(
 ) -> Dict[str, Any]:
     """
     [PHASE 3: DETECTION] Local robust z-score burst detector.
-    Highly effective for direct local abnormal clusters or short spike bursts that should produce formal >=3-point event evidence under the paper's strict scheme B.
-    Args:
-        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
-            preprocessing to have resolved missing points first.
-        timestamps_ms: Optional timestamps.
-        config: Configuration containing empirical quantile threshold.
-    Returns:
-        JSON object complying with DetectionResultBase protocol, including 'events' array.
+
+    When to use:
+        Use for isolated spikes, ultra-short bursts, or compact local deviations that should remain direct local evidence.
+    When not to use:
+        Do not use for sustained regime changes or long post-change bodies.
+    Inputs:
+        X: 2D univariate matrix. `null` placeholders are allowed, but preprocessing should resolve missing points first.
+        timestamps_ms: Optional timestamps aligned with X.
+        config: Detector configuration for robust z-score thresholds.
+    Outputs:
+        DetectionResultBase-compatible JSON containing `score`, `threshold`, `events`, `top_point`, and `details`.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -403,16 +406,17 @@ def detect_mean_shift(
 ) -> Dict[str, Any]:
     """
     [PHASE 3: DETECTION] Localized mean-shift / plateau detector.
-    Prefer this for weaker but persistent offsets, compact level shifts, and diffuse sustained deviations when the
-    window does not show one crisp structural break. Returns localized anchors rather than treating the whole suffix
-    as abnormal by default.
-    Args:
-        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
-            preprocessing to have resolved missing points first.
-        timestamps_ms: Optional timestamps.
-        config: Configuration containing drift threshold.
-    Returns:
-        JSON object complying with DetectionResultBase protocol, including 'events' array.
+
+    When to use:
+        Use for weaker but persistent offsets, diffuse sustained shifts, or body confirmation around an existing sustained anchor.
+    When not to use:
+        Do not use as a standalone fallback for isolated spikes or to open an unrelated second segment when a stronger structured anchor already exists.
+    Inputs:
+        X: 2D univariate matrix. `null` placeholders are allowed, but preprocessing should resolve missing points first.
+        timestamps_ms: Optional timestamps aligned with X.
+        config: Detector configuration for sustained drift sensitivity.
+    Outputs:
+        DetectionResultBase-compatible JSON containing `score`, `threshold`, `events`, `top_point`, and `details`.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -431,18 +435,17 @@ def detect_matrix_profile(
 ) -> Dict[str, Any]:
     """
     [PHASE 3: DETECTION] Matrix Profile compact subsequence-anomaly detector.
-    Prefer this when the window shows one clear compact abnormal subsequence, local shape destruction, or a discord-like
-    local anomaly that should produce a tight detector-backed event span. Avoid using it as a sparse isolated-point
-    fallback when the window is dominated by zero-heavy single spikes.
-    Treat the returned event spans as compact local evidence anchors. Exact reuse may justify `direct_evidence`,
-    but the detector is not meant to justify long regime-wide alarms by default.
-    Args:
-        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
-            preprocessing to have resolved missing points first.
-        timestamps_ms: Optional timestamps.
-        config: Configuration containing subsequence window size and discord controls.
-    Returns:
-        JSON object complying with DetectionResultBase protocol, including 'events' array.
+
+    When to use:
+        Use for one clear compact abnormal subsequence, local shape destruction, or a discord-like local anomaly.
+    When not to use:
+        Do not use as a sparse isolated-point fallback or as justification for long regime-wide alarms.
+    Inputs:
+        X: 2D univariate matrix. `null` placeholders are allowed, but preprocessing should resolve missing points first.
+        timestamps_ms: Optional timestamps aligned with X.
+        config: Detector configuration for subsequence window size and discord controls.
+    Outputs:
+        DetectionResultBase-compatible JSON containing `score`, `threshold`, `events`, `top_point`, and `details`.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -461,20 +464,17 @@ def detect_ruptures(
 ) -> Dict[str, Any]:
     """
     [PHASE 3: DETECTION] Change-point / segment detector for sustained anomalies.
-    Prefer this when the window shows a structured level shift, plateau, or compact regime anchor where the LLM needs
-    a detector-backed post-change or event-segment anchor instead of only a short spike.
-    Do not use it merely because the window is noisy or has a large head-tail gap; generic high-volatility clutter
-    should default to caution or to a weaker sustained-shift detector first.
-    Treat the returned event spans as detector-backed compact segment anchors, not as permission to report the entire
-    longer regime by default. Exact returned event spans may remain `direct_evidence`; partial fragments should be
-    framed as `regime_fragment_restoration` anchored by the detector event span.
-    Args:
-        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
-            preprocessing to have resolved missing points first.
-        timestamps_ms: Optional timestamps.
-        config: Configuration containing robust change-score threshold and segmentation controls.
-    Returns:
-        JSON object complying with DetectionResultBase protocol, including 'events' array.
+
+    When to use:
+        Use for structured level shifts, plateaus, or compact sustained anchors when the window needs a detector-backed anchor for later body restoration.
+    When not to use:
+        Do not use merely because the window is noisy or has a large head-tail gap; exact compact spans are anchors first, not automatic final alarms in noisy windows.
+    Inputs:
+        X: 2D univariate matrix. `null` placeholders are allowed, but preprocessing should resolve missing points first.
+        timestamps_ms: Optional timestamps aligned with X.
+        config: Detector configuration for robust change-score thresholds and segmentation controls.
+    Outputs:
+        DetectionResultBase-compatible JSON containing `score`, `threshold`, `events`, `top_point`, and `details`.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -493,14 +493,17 @@ def detect_prophet(
 ) -> Dict[str, Any]:
     """
     [PHASE 3: DETECTION] Prophet forecast-residual detector.
-    Prefer this when the window resembles a piecewise trend or expected-trend breakage better judged through forecast residuals rather than raw level alone.
-    Args:
-        X: 2D list of univariate data. `null` placeholders are allowed, but meaningful detection still expects
-            preprocessing to have resolved missing points first.
-        timestamps_ms: Optional timestamps.
-        config: Configuration containing Prophet residual threshold and changepoint sensitivity.
-    Returns:
-        JSON object complying with DetectionResultBase protocol, including 'events' array.
+
+    When to use:
+        Use when the window resembles a trend or expectation break better judged through forecast residuals than raw level alone.
+    When not to use:
+        Do not use for simple local spikes or compact subsequence anomalies that are better handled by local detectors.
+    Inputs:
+        X: 2D univariate matrix. `null` placeholders are allowed, but preprocessing should resolve missing points first.
+        timestamps_ms: Optional timestamps aligned with X.
+        config: Detector configuration for Prophet residual thresholds and changepoint sensitivity.
+    Outputs:
+        DetectionResultBase-compatible JSON containing `score`, `threshold`, `events`, `top_point`, and `details`.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(

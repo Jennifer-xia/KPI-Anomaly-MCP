@@ -641,6 +641,8 @@ def _candidate_review_against_reference(
         + 0.14 * min(post_anchor_shift_vs_reference / 1.25, 3.0)
     )
     high_volatility_guard_applied = False
+    dominant_anchor_signal = False
+    strong_reference_body = False
     if not usable_for_override:
         review_vote = "uncertain"
         reason = "Reference window quality is insufficient for override decisions."
@@ -1075,8 +1077,13 @@ def _candidate_review_against_reference(
         reason_codes.append("multi_candidate_conflict")
     if anchor_source_tool == "detect_ruptures" and "High-volatility window" in str(reason):
         reason_codes.append("high_volatility_negative_window")
-    if anchor_source_tool == "detect_ruptures" and "dominant anchor plus clear abnormal continuation" in str(reason):
-        reason_codes.append("anchor_without_body_confirmation")
+    if anchor_source_tool == "detect_ruptures" and candidate_basis_type == "direct_evidence" and requires_body_confirmation:
+        if not dominant_anchor_signal:
+            reason_codes.append("non_dominant_anchor")
+        elif not strong_reference_body:
+            reason_codes.append("weak_reference_body_confirmation")
+        if not body_confirmed_by and post_anchor_abnormal_ratio < 0.45 and post_anchor_shift_vs_reference < 0.9:
+            reason_codes.append("body_candidate_not_available")
     if supporting_tool_count >= 2 and body_confirmed_by and review_vote == "support":
         reason_codes.append("anchor_body_confirmed")
 
@@ -1089,6 +1096,8 @@ def _candidate_review_against_reference(
         "review_group": review_group,
         "basis_type": candidate_basis_type or None,
         "anchor_source_tool": anchor_source_tool or None,
+        "anchor_role": anchor_role,
+        "body_confirmed_by": body_confirmed_by,
         "observed_support_count": int(observed_support_count),
         "candidate_span_width": int(candidate_span_width),
         "supporting_tool_count": int(supporting_tool_count),
@@ -1322,6 +1331,12 @@ def _recommend_from_reviews(
             "suppressed_formal_span": 2,
             "raw_verdict_span": 3,
         }
+        body_confirmed_by = [
+            str(tool_name).strip()
+            for tool_name in (item.get("body_confirmed_by") or [])
+            if isinstance(tool_name, str) and str(tool_name).strip()
+        ]
+        anchor_role = str(item.get("anchor_role", "") or "").strip()
         supporting_tool_count = int(item.get("supporting_tool_count") or 0)
         observed_support_count = int(item.get("observed_support_count") or 0)
         candidate_vs_outside_shift = _safe_float(item.get("candidate_vs_outside_shift"))
@@ -1334,7 +1349,16 @@ def _recommend_from_reviews(
         compactness_rank = candidate_span_width
         if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
             compactness_rank = -observed_support_count
+        confirmed_body_rank = 1
+        if (
+            str(item.get("candidate_type", "") or "") == "regime_fragment_candidate"
+            and anchor_role == "structured_anchor"
+            and supporting_tool_count >= 2
+            and body_confirmed_by
+        ):
+            confirmed_body_rank = 0
         return (
+            confirmed_body_rank,
             type_order.get(str(item.get("candidate_type", "") or ""), 99),
             -supporting_tool_count,
             _regime_side_rank(item),
@@ -1384,6 +1408,37 @@ def _recommend_from_reviews(
             return None
         supported.sort(key=_restore_priority)
         return supported[0]
+
+    def _apply_standalone_body_takeover_guard(items: List[CandidateReview]) -> None:
+        ruptures_anchor_present = any(
+            str(item.get("anchor_source_tool", "") or "") == "detect_ruptures"
+            for item in items
+        )
+        if not ruptures_anchor_present:
+            return
+        for item in items:
+            if str(item.get("anchor_source_tool", "") or "") != "detect_mean_shift":
+                continue
+            if str(item.get("candidate_type", "") or "") != "regime_fragment_candidate":
+                continue
+            if str(item.get("review_vote", "") or "") not in {"support", "adjust_boundary"}:
+                continue
+            body_confirmed_by = [
+                str(tool_name).strip()
+                for tool_name in (item.get("body_confirmed_by") or [])
+                if isinstance(tool_name, str) and str(tool_name).strip()
+            ]
+            if body_confirmed_by:
+                continue
+            item["review_vote"] = "uncertain"
+            reason_codes = list(item.get("reason_codes") or [])
+            if "same_anchor_confirmation_only" not in reason_codes:
+                reason_codes.append("same_anchor_confirmation_only")
+            item["reason_codes"] = reason_codes
+            item["reason"] = (
+                "Standalone detect_mean_shift body candidates cannot take over the final result when the window "
+                "already contains a structured detect_ruptures anchor; they may only confirm the same event body."
+            )
 
     def _apply_supported_conflict_guard(items: List[CandidateReview]) -> None:
         supported_ruptures = [
@@ -1497,6 +1552,7 @@ def _recommend_from_reviews(
         )
 
     _apply_supported_conflict_guard(candidate_reviews)
+    _apply_standalone_body_takeover_guard(candidate_reviews)
 
     final_reviews = [
         item

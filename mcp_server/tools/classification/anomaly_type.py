@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 # ============================================================
-# 固定异常类型协议（正式版）
+# Fixed anomaly-type protocol (formal version)
 # ============================================================
 NORMAL = "normal"
 
@@ -81,10 +81,10 @@ def _top_types(
     min_keep_score: float = 0.20,
 ) -> Tuple[str, List[str], float]:
     """
-    从 score 字典中选出：
-    - 1 个主类型
-    - 最多 2 个候选类型
-    - 1 个 confidence（归一化到 [0, 1]）
+    Select from the score dictionary:
+    - one primary anomaly type
+    - up to two candidate anomaly types
+    - one confidence value normalized to [0, 1]
     """
     valid = [(k, float(v)) for k, v in scores.items() if k in ALLOWED_ANOMALY_TYPES and k != NORMAL]
     valid.sort(key=lambda kv: kv[1], reverse=True)
@@ -106,7 +106,7 @@ def _top_types(
 
 
 def _make_normal_result(reason: str, details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    # 【核心修正】：移除了 has_anomaly
+    # Classification is auxiliary evidence only; no boolean has_anomaly flag is returned.
     return {
         "primary_anomaly_type": NORMAL,
         "candidate_anomaly_types": [],
@@ -143,7 +143,7 @@ def _make_result(
         if len(cands) >= 2:
             break
 
-    # 【核心修正】：移除了 has_anomaly
+    # Classification is auxiliary evidence only; no boolean has_anomaly flag is returned.
     return {
         "primary_anomaly_type": primary,
         "candidate_anomaly_types": _dedup_keep_order(cands),
@@ -446,9 +446,9 @@ def classify_anomaly_event(
     **kwargs: Any,
 ) -> Dict[str, Any]:
     """
-     MCP 工具主入口（正式版）
-    【核心修正】：不再返回 has_anomaly
-    返回：
+    MCP tool entry point for anomaly-type classification.
+    This formal version does not return a boolean `has_anomaly`.
+    Returns:
     {
       "primary_anomaly_type": str,
       "candidate_anomaly_types": list[str],

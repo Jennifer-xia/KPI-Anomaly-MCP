@@ -120,6 +120,8 @@ class CandidateReview(TypedDict, total=False):
     review_group: Optional[str]
     basis_type: Optional[str]
     anchor_source_tool: Optional[str]
+    anchor_role: Optional[str]
+    body_confirmed_by: Optional[List[str]]
     observed_support_count: Optional[int]
     candidate_span_width: Optional[int]
     supporting_tool_count: Optional[int]

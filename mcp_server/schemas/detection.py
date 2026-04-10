@@ -20,10 +20,11 @@ EventType = Literal[
 
 class EventSpan(TypedDict):
     """
-    统一采用半开区间 [start, end)：
-    - start: 事件起点（包含）
-    - end  : 事件终点（不包含）
+    Event spans use a half-open interval: [start, end).
+    - start: inclusive event start index
+    - end: exclusive event end index
     """
+
     start: int
     end: int
 
@@ -39,9 +40,10 @@ class TopPoint(TypedDict, total=False):
 
 class DetectionEvent(TypedDict, total=False):
     """
-    detector 输出的统一事件结构。
-    这是 executor / classification / run_log 后续消费的核心证据。
+    Unified detector event structure consumed by the executor,
+    classification helpers, and run-log analysis.
     """
+
     event_id: str
     detector: str
     event_type: EventType
@@ -57,12 +59,15 @@ class DetectionEvent(TypedDict, total=False):
 
 class DetectionResultBase(TypedDict):
     """
-    所有 detector 至少返回：
+    Every detector must at least return:
     - score
     - threshold
     - details
-    【核心修正】：彻底删除了 is_anomaly 布尔值，工具退化为纯证据提供者。
+
+    The protocol intentionally excludes an `is_anomaly` boolean so that
+    detectors remain evidence providers rather than final decision makers.
     """
+
     score: float
     threshold: float
     details: Dict[str, Any]
@@ -70,10 +75,11 @@ class DetectionResultBase(TypedDict):
 
 class DetectionResult(DetectionResultBase, total=False):
     """
-    正式版 detector 返回：
-    - events: 统一事件证据
-    - exceed_count / exceed_ratio 等是可选摘要
+    Formal detector output:
+    - events: normalized event evidence
+    - exceed_count / exceed_ratio: optional summary fields
     """
+
     detector: str
     events: List[DetectionEvent]
 
