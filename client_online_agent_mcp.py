@@ -1651,6 +1651,57 @@ def _get_primary_detect_ruptures_anchor_hint(
     return best_top_point[1] if best_top_point is not None else None
 
 
+def _get_primary_detect_ruptures_anchor_hint_from_candidates(
+    candidate_records: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    best_candidate: Optional[Tuple[Tuple[Any, ...], Dict[str, Any]]] = None
+    type_rank = {
+        "final_reported_span": 0,
+        "raw_verdict_span": 1,
+        "suppressed_formal_span": 2,
+        "regime_fragment_candidate": 3,
+    }
+    for item in candidate_records:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("anchor_source_tool", "") or "").strip() != "detect_ruptures":
+            continue
+        span = item.get("anchor_span") if isinstance(item.get("anchor_span"), list) else item.get("candidate_span")
+        if not (isinstance(span, list) and len(span) >= 2):
+            continue
+        try:
+            normalized_span = [int(span[0]), int(span[1])]
+        except Exception:
+            continue
+        anchor_top_point = item.get("anchor_top_point")
+        try:
+            anchor_top_point = (
+                int(anchor_top_point)
+                if anchor_top_point is not None
+                else int((normalized_span[0] + normalized_span[1]) // 2)
+            )
+        except Exception:
+            anchor_top_point = int((normalized_span[0] + normalized_span[1]) // 2)
+        support_strength = item.get("support_strength") if isinstance(item.get("support_strength"), dict) else {}
+        ranking = (
+            type_rank.get(str(item.get("candidate_type", "") or ""), 99),
+            0 if bool(support_strength.get("is_dominant_event")) else 1,
+            -_safe_float(support_strength.get("dominance_ratio")),
+            -_safe_float(support_strength.get("primary_score")),
+            int(max(1, normalized_span[1] - normalized_span[0] + 1)),
+        )
+        payload = {
+            "anchor_span": normalized_span,
+            "anchor_top_point": int(anchor_top_point),
+            "is_dominant_event": bool(support_strength.get("is_dominant_event")) if support_strength.get("is_dominant_event") is not None else None,
+            "dominance_ratio": _safe_float(support_strength.get("dominance_ratio")),
+            "primary_score": _safe_float(support_strength.get("primary_score")),
+        }
+        if best_candidate is None or ranking < best_candidate[0]:
+            best_candidate = (ranking, payload)
+    return best_candidate[1] if best_candidate is not None else None
+
+
 def _make_candidate_record(
     *,
     candidate_id: str,
@@ -2187,6 +2238,8 @@ def _build_regime_fragment_candidates_from_top_point(
     tool_name = str(top_point_record.get("tool_name", "") or "")
     if not tool_prefers_regime_fragment(tool_name):
         return []
+    if tool_is_sustained_body_confirmer(tool_name) and structured_anchor_hint is not None:
+        return []
     semantic = get_tool_semantic(tool_name) or {}
     try:
         anchor_idx = int(top_point_record.get("t_index"))
@@ -2459,6 +2512,8 @@ def _build_regime_fragment_candidates_from_top_point(
 def _build_anchor_confirmed_body_candidate(
     *,
     candidate_records: List[Dict[str, Any]],
+    evidence_catalog: Dict[str, Any],
+    values_window: np.ndarray,
     observed_mask_window: np.ndarray,
     existing_span_keys: set[Tuple[int, int]],
     structured_anchor_hint: Optional[Dict[str, Any]] = None,
@@ -2498,6 +2553,76 @@ def _build_anchor_confirmed_body_candidate(
         except Exception:
             hint_top_point = None
 
+    def _make_synthetic_anchor_candidate() -> Optional[Dict[str, Any]]:
+        if hint_span is None:
+            return None
+        anchor_top_point = (
+            int(hint_top_point)
+            if hint_top_point is not None
+            else int((int(hint_span[0]) + int(hint_span[1])) // 2)
+        )
+        return {
+            "candidate_id": f"synthetic_ruptures_anchor_{hint_span[0]}_{hint_span[1]}",
+            "candidate_type": "regime_fragment_candidate",
+            "candidate_span": [int(hint_span[0]), int(hint_span[1])],
+            "anchor_source_tool": "detect_ruptures",
+            "anchor_span": [int(hint_span[0]), int(hint_span[1])],
+            "anchor_top_point": anchor_top_point,
+            "support_strength": {
+                "primary_score": _safe_float(structured_anchor_hint.get("primary_score")),
+                "dominance_ratio": _safe_float(structured_anchor_hint.get("dominance_ratio")),
+                "is_dominant_event": structured_anchor_hint.get("is_dominant_event"),
+                "anchor_role": "structured_anchor",
+                "requires_body_confirmation": True,
+            },
+        }
+
+    def _harvest_mean_shift_body_candidates() -> List[Dict[str, Any]]:
+        harvested: List[Dict[str, Any]] = []
+        top_points = evidence_catalog.get("top_points") if isinstance(evidence_catalog, dict) else None
+        if not isinstance(top_points, list):
+            return harvested
+        if hint_span is None and hint_top_point is None:
+            return harvested
+        for top_point_record in top_points:
+            if not isinstance(top_point_record, dict):
+                continue
+            if str(top_point_record.get("tool_name", "") or "") != "detect_mean_shift":
+                continue
+            try:
+                top_idx = int(top_point_record.get("t_index"))
+            except Exception:
+                continue
+            if hint_top_point is not None and abs(int(top_idx) - int(hint_top_point)) > 10:
+                continue
+            body_candidate = _build_window_body_candidate_from_top_point(
+                top_point_record=top_point_record,
+                values_window=values_window,
+                observed_mask_window=observed_mask_window,
+                existing_span_keys=set(),
+                existing_anchor_keys=set(),
+                structured_anchor_hint=None,
+                window_points=window_points,
+            )
+            if body_candidate is None:
+                continue
+            candidate_span = body_candidate.get("candidate_span")
+            if not (isinstance(candidate_span, list) and len(candidate_span) >= 2):
+                continue
+            try:
+                candidate_span = [int(candidate_span[0]), int(candidate_span[1])]
+            except Exception:
+                continue
+            if hint_span is not None:
+                if candidate_span[1] < int(hint_span[0]):
+                    continue
+                if _span_gap(candidate_span, hint_span) > 6:
+                    continue
+                if int(candidate_span[1]) <= int(hint_span[1]):
+                    continue
+            harvested.append(body_candidate)
+        return harvested
+
     anchor_candidates: List[Dict[str, Any]] = []
     body_candidates: List[Dict[str, Any]] = []
     for item in candidate_records:
@@ -2510,6 +2635,13 @@ def _build_anchor_confirmed_body_candidate(
             anchor_candidates.append(item)
         elif tool_is_sustained_body_confirmer(tool_name):
             body_candidates.append(item)
+
+    if not anchor_candidates:
+        synthetic_anchor_candidate = _make_synthetic_anchor_candidate()
+        if synthetic_anchor_candidate is not None:
+            anchor_candidates.append(synthetic_anchor_candidate)
+    if not body_candidates:
+        body_candidates.extend(_harvest_mean_shift_body_candidates())
 
     if not anchor_candidates or not body_candidates:
         return None
@@ -2800,6 +2932,10 @@ def _build_secondary_review_candidate_pool(
             if anchor_top_point is not None:
                 existing_anchor_keys.add((str(anchor_source_tool or ""), int(anchor_top_point)))
 
+    candidate_based_anchor_hint = _get_primary_detect_ruptures_anchor_hint_from_candidates(candidate_records)
+    if candidate_based_anchor_hint is not None:
+        primary_ruptures_anchor_hint = candidate_based_anchor_hint
+
     for top_point_record in evidence_catalog.get("top_points", []):
         if not isinstance(top_point_record, dict):
             continue
@@ -2871,8 +3007,14 @@ def _build_secondary_review_candidate_pool(
                 (str(latent_candidate.get("anchor_source_tool", "") or ""), int(latent_candidate["anchor_top_point"]))
             )
 
+    candidate_based_anchor_hint = _get_primary_detect_ruptures_anchor_hint_from_candidates(candidate_records)
+    if candidate_based_anchor_hint is not None:
+        primary_ruptures_anchor_hint = candidate_based_anchor_hint
+
     merged_body_candidate = _build_anchor_confirmed_body_candidate(
         candidate_records=candidate_records,
+        evidence_catalog=evidence_catalog,
+        values_window=values_window,
         observed_mask_window=observed_mask_window,
         existing_span_keys=existing_span_keys,
         structured_anchor_hint=primary_ruptures_anchor_hint,

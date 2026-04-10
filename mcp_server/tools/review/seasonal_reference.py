@@ -1402,6 +1402,33 @@ def _recommend_from_reviews(
             )
         )
 
+    def _should_drop_weak_uncertain_final(item: CandidateReview) -> bool:
+        if str(item.get("candidate_type", "") or "") != "final_reported_span":
+            return False
+        if str(item.get("anchor_source_tool", "") or "") != "detect_ruptures":
+            return False
+        if str(item.get("basis_type", "") or "") != "direct_evidence":
+            return False
+        vote = str(item.get("review_vote", "") or "")
+        reason_codes = {
+            str(code).strip()
+            for code in (item.get("reason_codes") or [])
+            if isinstance(code, str) and str(code).strip()
+        }
+        if vote == "reject":
+            return True
+        if vote != "uncertain":
+            return False
+        return bool(
+            reason_codes.intersection(
+                {
+                    "non_dominant_anchor",
+                    "weak_reference_body_confirmation",
+                    "body_candidate_not_available",
+                }
+            )
+        )
+
     def _choose_best_supported_candidate(items: List[CandidateReview]) -> Optional[CandidateReview]:
         supported = [item for item in items if _is_supported_restorable(item)]
         if not supported:
@@ -1430,7 +1457,7 @@ def _recommend_from_reviews(
             ]
             if body_confirmed_by:
                 continue
-            item["review_vote"] = "uncertain"
+            item["review_vote"] = "reject"
             reason_codes = list(item.get("reason_codes") or [])
             if "same_anchor_confirmation_only" not in reason_codes:
                 reason_codes.append("same_anchor_confirmation_only")
@@ -1624,6 +1651,64 @@ def _recommend_from_reviews(
         return (
             "override_to_empty",
             "All currently reported spans are inconsistent with the normal reference window.",
+            None,
+            None,
+            None,
+            span_actions,
+        )
+
+    weak_uncertain_finals = [
+        item for item in final_reviews if _should_drop_weak_uncertain_final(item)
+    ]
+    if final_spans and weak_uncertain_finals and len(weak_uncertain_finals) == len(final_reviews):
+        weak_final_ids = {str(item.get("candidate_id", "") or "") for item in weak_uncertain_finals}
+        span_actions = [
+            item for item in span_actions if str(item.get("candidate_id", "") or "") not in weak_final_ids
+        ]
+        for item in weak_uncertain_finals:
+            span_actions.append(
+                _make_span_action(
+                    item=item,
+                    action="reject",
+                    reason=(
+                        "Secondary review rejected this weak detect_ruptures final span because it remains "
+                        "non-dominant or lacks enough body confirmation against the normal reference baseline."
+                    ),
+                )
+            )
+        if best_supported_non_final is not None:
+            if pure_latent_window and not _meets_pure_latent_restore_bar(best_supported_non_final):
+                return (
+                    "override_to_empty",
+                    "All current final spans are weak detect_ruptures anchors, and the remaining latent-only candidates are still too weak for safe restoration.",
+                    None,
+                    None,
+                    None,
+                    span_actions,
+                )
+            chosen_span = [
+                int(best_supported_non_final["candidate_span"][0]),
+                int(best_supported_non_final["candidate_span"][1]),
+            ]
+            span_actions.append(
+                _make_span_action(
+                    item=best_supported_non_final,
+                    action="restore",
+                    reason="Secondary review replaced weak detect_ruptures final spans with a stronger confirmed candidate from the review pool.",
+                    target_span=chosen_span,
+                )
+            )
+            return (
+                "restore_candidate_span",
+                "Weak detect_ruptures final spans were dropped, and a stronger confirmed candidate from the review pool was restored instead.",
+                str(best_supported_non_final.get("candidate_id", "") or ""),
+                str(best_supported_non_final.get("candidate_type", "") or ""),
+                chosen_span,
+                span_actions,
+            )
+        return (
+            "override_to_empty",
+            "Weak detect_ruptures final spans were removed because secondary review found no strong confirmed body candidate to keep.",
             None,
             None,
             None,
