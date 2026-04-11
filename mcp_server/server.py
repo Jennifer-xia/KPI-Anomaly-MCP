@@ -521,12 +521,24 @@ def classify_anomaly_event(
     **kwargs: Any,
 ) -> AnomalyClassificationResult:
     """
-    Classifies a detected anomaly event into a specific taxonomic category.
-    Args:
-        event: A single DetectionEvent dict from a detection tool.
+    [AUXILIARY CLASSIFICATION] Maps detector evidence into a compact anomaly taxonomy.
+
+    When to use:
+        Use only as auxiliary morphology labeling after detector evidence already exists.
+        The classifier should summarize the anomaly shape family, not decide whether an anomaly exists.
+    When not to use:
+        Do not use this tool as the only evidence for reporting a final span.
+    Inputs:
+        event: A single DetectionEvent dict from a detection tool, or window-level summary fields via kwargs.
         config: Classification configuration.
-    Returns:
-        AnomalyClassificationResult object.
+    Outputs:
+        AnomalyClassificationResult with one primary type and optional secondary candidates.
+        Supported formal anomaly types are:
+        - outlier_anomaly
+        - seasonal_anomaly
+        - pattern_anomaly
+        - level_shift_anomaly
+        - drift_anomaly
     """
     result = _CLASSIFY_ANOMALY_EVENT(
         event=event,

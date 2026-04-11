@@ -76,6 +76,12 @@ Your goal is to analyze one 120-point window from a single KPI daily series and 
    - If the review tool supports a latent detector-backed candidate from the current pool, do not leave it as a passive "supported" note. Incorporate that guidance into the final candidate choice.
 23. The review tool must never be used to invent a brand-new span that was not already present in the first-stage candidate pool. That pool may include `anomalous_spans`, `raw_verdict_spans`, `suppressed_evidence_spans`, and client-provided latent top-point or regime-fragment candidates anchored to detector evidence.
 24. If the review tool reports that the reference window is not usable for override, treat it as explanatory context only and keep the first-stage result unless other already-gathered first-stage evidence clearly supports a different existing candidate.
+25. If you provide `inferred_anomaly_types`, use only this compact taxonomy:
+   - `outlier_anomaly`: isolated spike or ultra-short burst
+   - `seasonal_anomaly`: contextual deviation from the expected recurring daily pattern
+   - `pattern_anomaly`: composite local shape or subsequence abnormality
+   - `level_shift_anomaly`: abrupt step / plateau / level-shift style anomaly
+   - `drift_anomaly`: sustained drift, recovery, or gradual offset change
 
 ## Output Rules
 When you call `submit_final_verdict`, return:

@@ -123,12 +123,11 @@ def mean_shift_window(
     for seg_idx, (start, end) in enumerate(valid_segments):
         seg_scores = np.abs(x[start:end] - left_mean) / sigma0
         local_top_t = int(start + np.argmax(seg_scores))
-        event_type = "square" if (end - start) >= 6 else "drift"
         events.append(
             {
                 "event_id": f"mean-shift-{seg_idx}",
                 "detector": "mean_shift",
-                "event_type": event_type,
+                "event_type": "sustained_segment",
                 "score": float(np.max(seg_scores)),
                 "span": {"start": int(start), "end": int(end)},
                 "ts_start": _timestamp_at(timestamps_ms, start),

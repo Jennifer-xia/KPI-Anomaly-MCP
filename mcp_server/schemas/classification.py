@@ -6,12 +6,9 @@ from typing_extensions import Literal, TypedDict
 AnomalyType = Literal[
     "normal",
     "seasonal_anomaly",
-    "trend_anomaly",
-    "shapelet_anomaly",
-    "missing_anomaly",
-    "minor_anomaly",
     "outlier_anomaly",
-    "square_anomaly",
+    "pattern_anomaly",
+    "level_shift_anomaly",
     "drift_anomaly",
 ]
 
@@ -30,6 +27,13 @@ class AnomalyClassificationResult(TypedDict, total=False):
     """
     Classification tools only return auxiliary anomaly-type suggestions.
     The result is advisory evidence rather than a final anomaly decision.
+
+    Supported formal anomaly types:
+    - outlier_anomaly: isolated spike or ultra-short burst
+    - seasonal_anomaly: contextual deviation from the expected recurring daily pattern
+    - pattern_anomaly: composite local shape or subsequence abnormality
+    - level_shift_anomaly: abrupt step / plateau / level-shift style anomaly
+    - drift_anomaly: sustained drift, recovery, or gradual offset change
     """
 
     primary_anomaly_type: AnomalyType

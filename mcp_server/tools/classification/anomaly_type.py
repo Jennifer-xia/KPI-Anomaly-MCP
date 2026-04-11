@@ -10,12 +10,9 @@ NORMAL = "normal"
 ALLOWED_ANOMALY_TYPES = {
     "normal",
     "seasonal_anomaly",
-    "trend_anomaly",
-    "shapelet_anomaly",
-    "missing_anomaly",
-    "minor_anomaly",
     "outlier_anomaly",
-    "square_anomaly",
+    "pattern_anomaly",
+    "level_shift_anomaly",
     "drift_anomaly",
 }
 
@@ -64,12 +61,9 @@ def _dedup_keep_order(items: List[str]) -> List[str]:
 def _empty_scores() -> Dict[str, float]:
     return {
         "seasonal_anomaly": 0.0,
-        "trend_anomaly": 0.0,
-        "shapelet_anomaly": 0.0,
-        "missing_anomaly": 0.0,
-        "minor_anomaly": 0.0,
         "outlier_anomaly": 0.0,
-        "square_anomaly": 0.0,
+        "pattern_anomaly": 0.0,
+        "level_shift_anomaly": 0.0,
         "drift_anomaly": 0.0,
     }
 
@@ -183,68 +177,79 @@ def _score_from_event(event: Dict[str, Any]) -> Tuple[Dict[str, float], Dict[str
     slope_abs = _safe_float(event.get("slope_abs"), 0.0)
     trend_strength = _safe_float(event.get("trend_strength"), 0.0)
     seasonal_score = _safe_float(event.get("seasonal_score"), 0.0)
-    shapelet_score = _safe_float(event.get("shapelet_score"), 0.0)
-    square_score = _safe_float(event.get("square_score"), 0.0)
+    pattern_score = _safe_float(event.get("pattern_score"), 0.0)
+    level_shift_score = _safe_float(event.get("level_shift_score"), 0.0)
+    supporting_detectors_raw = event.get("supporting_detectors")
+    if not isinstance(supporting_detectors_raw, list):
+        supporting_detectors_raw = event.get("details", {}).get("supporting_detectors") if isinstance(event.get("details"), dict) else []
+    supporting_detectors = {
+        _lower_str(v)
+        for v in (supporting_detectors_raw or [])
+        if isinstance(v, str) and _lower_str(v)
+    }
 
     scores = _empty_scores()
 
-    if event_type in {"missing", "gap", "nan", "null", "dropout"}:
-        scores["missing_anomaly"] += 0.95
-    if event_type in {"seasonal"}:
-        scores["seasonal_anomaly"] += 0.90
-    if event_type in {"trend"}:
-        scores["trend_anomaly"] += 0.85
-    if event_type in {"shapelet", "pattern"}:
-        scores["shapelet_anomaly"] += 0.90
-    if event_type in {"collective"}:
-        scores["shapelet_anomaly"] += 0.35
-        scores["trend_anomaly"] += 0.25
-        scores["square_anomaly"] += 0.20
-    if event_type in {"minor"}:
-        scores["minor_anomaly"] += 0.75
-    if event_type in {"spike", "outlier", "point"}:
-        scores["outlier_anomaly"] += 0.85
-    if event_type in {"square", "step", "plateau"}:
-        scores["square_anomaly"] += 0.90
-    if event_type in {"drift"}:
+    if event_type in {"point_extreme"}:
+        scores["outlier_anomaly"] += 0.90
+    if event_type in {"pattern_break"}:
+        scores["pattern_anomaly"] += 0.90
+    if event_type in {"change_anchor"}:
+        scores["level_shift_anomaly"] += 0.55
+        scores["drift_anomaly"] += 0.30
+    if event_type in {"sustained_segment"}:
         scores["drift_anomaly"] += 0.90
-        scores["trend_anomaly"] += 0.35
+        scores["level_shift_anomaly"] += 0.15
+    if event_type in {"forecast_residual_segment"}:
+        if duration_points <= 2:
+            scores["outlier_anomaly"] += 0.70
+        else:
+            scores["drift_anomaly"] += 0.75
 
-    if detector == "zscore":
+    if detector in {"zscore", "detect_zscore"}:
         scores["outlier_anomaly"] += 0.35
-        if score_value < 0.35:
-            scores["minor_anomaly"] += 0.15
-    elif detector == "mean_shift":
-        scores["drift_anomaly"] += 0.45
-        scores["trend_anomaly"] += 0.30
+    elif detector in {"mean_shift", "detect_mean_shift"}:
+        scores["drift_anomaly"] += 0.40
+        scores["level_shift_anomaly"] += 0.20
+    elif detector in {"detect_ruptures", "ruptures"}:
+        scores["level_shift_anomaly"] += 0.45
+        scores["drift_anomaly"] += 0.20
+    elif detector in {"detect_matrix_profile", "matrix_profile"}:
+        scores["pattern_anomaly"] += 0.45
+    elif detector in {"detect_prophet", "prophet"}:
+        scores["drift_anomaly"] += 0.35
+        scores["seasonal_anomaly"] += 0.15
 
     if peak_z >= 6.0 or peak_mahal >= 12.0 or peak_exceed_ratio >= 0.40:
         scores["outlier_anomaly"] += 0.25
-    if missing_ratio >= 0.20:
-        scores["missing_anomaly"] += 0.35
     if duration_ms >= 60_000:
         scores["drift_anomaly"] += 0.15
-        scores["trend_anomaly"] += 0.10
+        scores["level_shift_anomaly"] += 0.05
     if duration_ms >= 180_000:
         scores["drift_anomaly"] += 0.15
-        scores["trend_anomaly"] += 0.10
+        scores["pattern_anomaly"] += 0.05
     if duration_points <= 2:
         scores["outlier_anomaly"] += 0.15
     if duration_points >= 6:
         scores["drift_anomaly"] += 0.15
-        scores["trend_anomaly"] += 0.10
+        scores["level_shift_anomaly"] += 0.10
     if slope_abs >= 1.0 or trend_strength >= 0.50:
-        scores["trend_anomaly"] += 0.20
-        scores["drift_anomaly"] += 0.10
-    if score_value > 0 and score_value < 0.35 and duration_points <= 2 and missing_ratio < 0.20:
-        scores["minor_anomaly"] += 0.30
+        scores["drift_anomaly"] += 0.20
+        scores["pattern_anomaly"] += 0.05
+    if detector in {"detect_prophet", "prophet"}:
+        if level_shift_score >= 0.35:
+            scores["level_shift_anomaly"] += 0.45
+        if supporting_detectors.intersection({"detect_mean_shift", "mean_shift", "detect_ruptures", "ruptures"}):
+            scores["level_shift_anomaly"] += 0.45
+        if duration_points >= 6 and slope_abs <= 0.35:
+            scores["level_shift_anomaly"] += 0.25
 
     if seasonal_score > 0:
         scores["seasonal_anomaly"] += min(0.40, seasonal_score)
-    if shapelet_score > 0:
-        scores["shapelet_anomaly"] += min(0.40, shapelet_score)
-    if square_score > 0:
-        scores["square_anomaly"] += min(0.40, square_score)
+    if pattern_score > 0:
+        scores["pattern_anomaly"] += min(0.40, pattern_score)
+    if level_shift_score > 0:
+        scores["level_shift_anomaly"] += min(0.40, level_shift_score)
 
     details = {
         "input_mode": "event",
@@ -260,8 +265,8 @@ def _score_from_event(event: Dict[str, Any]) -> Tuple[Dict[str, float], Dict[str
         "slope_abs": slope_abs,
         "trend_strength": trend_strength,
         "seasonal_score": seasonal_score,
-        "shapelet_score": shapelet_score,
-        "square_score": square_score,
+        "pattern_score": pattern_score,
+        "level_shift_score": level_shift_score,
         "scores": dict(scores),
     }
     return scores, details
@@ -281,8 +286,8 @@ def _score_from_window(
     missing_ratio: Optional[float] = None,
     slope_abs: Optional[float] = None,
     seasonal_score: Optional[float] = None,
-    shapelet_score: Optional[float] = None,
-    square_score: Optional[float] = None,
+    pattern_score: Optional[float] = None,
+    level_shift_score: Optional[float] = None,
 ) -> Tuple[Dict[str, float], Dict[str, Any]]:
     duration_ms = max(0, _safe_int(window_ts_end) - _safe_int(window_ts_start))
     peak_z_f = _safe_float(peak_z, 0.0)
@@ -290,49 +295,38 @@ def _score_from_window(
     missing_ratio_f = _safe_float(missing_ratio, 0.0)
     slope_abs_f = _safe_float(slope_abs, 0.0)
     seasonal_score_f = _safe_float(seasonal_score, 0.0)
-    shapelet_score_f = _safe_float(shapelet_score, 0.0)
-    square_score_f = _safe_float(square_score, 0.0)
+    pattern_score_f = _safe_float(pattern_score, 0.0)
+    level_shift_score_f = _safe_float(level_shift_score, 0.0)
 
     scores = _empty_scores()
 
-    if missing_ratio_f >= 0.20:
-        scores["missing_anomaly"] += 0.90
     if is_spike and not is_collective:
         scores["outlier_anomaly"] += 0.75
         if peak_z_f >= 6.0 or peak_mahal_f >= 12.0:
             scores["outlier_anomaly"] += 0.15
     if is_collective and not is_spike:
         scores["drift_anomaly"] += 0.45
-        scores["trend_anomaly"] += 0.35
-        scores["shapelet_anomaly"] += 0.15
+        scores["level_shift_anomaly"] += 0.30
+        scores["pattern_anomaly"] += 0.15
     if is_collective and is_spike:
-        scores["shapelet_anomaly"] += 0.35
+        scores["pattern_anomaly"] += 0.35
         scores["drift_anomaly"] += 0.25
         scores["outlier_anomaly"] += 0.20
     if slope_abs_f >= 1.0:
-        scores["trend_anomaly"] += 0.25
-        scores["drift_anomaly"] += 0.15
+        scores["drift_anomaly"] += 0.25
+        scores["pattern_anomaly"] += 0.05
     if duration_ms >= 60_000:
         scores["drift_anomaly"] += 0.10
-        scores["trend_anomaly"] += 0.10
+        scores["level_shift_anomaly"] += 0.05
     if duration_ms >= 180_000:
         scores["drift_anomaly"] += 0.10
-        scores["trend_anomaly"] += 0.10
+        scores["pattern_anomaly"] += 0.05
     if seasonal_score_f > 0:
         scores["seasonal_anomaly"] += min(0.40, seasonal_score_f)
-    if shapelet_score_f > 0:
-        scores["shapelet_anomaly"] += min(0.40, shapelet_score_f)
-    if square_score_f > 0:
-        scores["square_anomaly"] += min(0.40, square_score_f)
-    if (
-        not is_spike
-        and not is_collective
-        and missing_ratio_f < 0.20
-        and peak_z_f < 3.5
-        and peak_mahal_f < 6.0
-        and duration_ms > 0
-    ):
-        scores["minor_anomaly"] += 0.55
+    if pattern_score_f > 0:
+        scores["pattern_anomaly"] += min(0.40, pattern_score_f)
+    if level_shift_score_f > 0:
+        scores["level_shift_anomaly"] += min(0.40, level_shift_score_f)
 
     details = {
         "input_mode": "window",
@@ -344,8 +338,8 @@ def _score_from_window(
         "missing_ratio": missing_ratio_f,
         "slope_abs": slope_abs_f,
         "seasonal_score": seasonal_score_f,
-        "shapelet_score": shapelet_score_f,
-        "square_score": square_score_f,
+        "pattern_score": pattern_score_f,
+        "level_shift_score": level_shift_score_f,
         "scores": dict(scores),
     }
     return scores, details
@@ -398,8 +392,8 @@ def classify_from_window(
     missing_ratio: Optional[float] = None,
     slope_abs: Optional[float] = None,
     seasonal_score: Optional[float] = None,
-    shapelet_score: Optional[float] = None,
-    square_score: Optional[float] = None,
+    pattern_score: Optional[float] = None,
+    level_shift_score: Optional[float] = None,
     config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     cfg = dict(config or {})
@@ -416,8 +410,8 @@ def classify_from_window(
         missing_ratio=missing_ratio,
         slope_abs=slope_abs,
         seasonal_score=seasonal_score,
-        shapelet_score=shapelet_score,
-        square_score=square_score,
+        pattern_score=pattern_score,
+        level_shift_score=level_shift_score,
     )
 
     primary, candidates, conf = _top_types(
@@ -448,6 +442,14 @@ def classify_anomaly_event(
     """
     MCP tool entry point for anomaly-type classification.
     This formal version does not return a boolean `has_anomaly`.
+
+    Supported formal anomaly types:
+    - outlier_anomaly: isolated spike or ultra-short burst
+    - seasonal_anomaly: contextual deviation from the expected recurring daily pattern
+    - pattern_anomaly: composite local shape or subsequence abnormality
+    - level_shift_anomaly: abrupt step / plateau / level-shift style anomaly
+    - drift_anomaly: sustained drift, recovery, or gradual offset change
+
     Returns:
     {
       "primary_anomaly_type": str,
@@ -475,8 +477,8 @@ def classify_anomaly_event(
             "missing_ratio",
             "slope_abs",
             "seasonal_score",
-            "shapelet_score",
-            "square_score",
+            "pattern_score",
+            "level_shift_score",
         ]
     )
 
@@ -491,8 +493,8 @@ def classify_anomaly_event(
             missing_ratio=kwargs.get("missing_ratio"),
             slope_abs=kwargs.get("slope_abs"),
             seasonal_score=kwargs.get("seasonal_score"),
-            shapelet_score=kwargs.get("shapelet_score"),
-            square_score=kwargs.get("square_score"),
+            pattern_score=kwargs.get("pattern_score"),
+            level_shift_score=kwargs.get("level_shift_score"),
             config=cfg,
         )
 

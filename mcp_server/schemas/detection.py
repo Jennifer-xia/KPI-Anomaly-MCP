@@ -5,16 +5,11 @@ from typing_extensions import Literal, TypedDict
 
 
 EventType = Literal[
-    "outlier",
-    "spike",
-    "drift",
-    "trend",
-    "seasonal",
-    "shapelet",
-    "pattern",
-    "square",
-    "missing",
-    "minor",
+    "point_extreme",
+    "pattern_break",
+    "change_anchor",
+    "sustained_segment",
+    "forecast_residual_segment",
 ]
 
 
@@ -42,6 +37,9 @@ class DetectionEvent(TypedDict, total=False):
     """
     Unified detector event structure consumed by the executor,
     classification helpers, and run-log analysis.
+
+    `event_type` is detector evidence semantics rather than the final anomaly taxonomy.
+    The final anomaly taxonomy is produced later by classification / verdict logic.
     """
 
     event_id: str

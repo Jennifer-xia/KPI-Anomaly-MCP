@@ -197,7 +197,7 @@ def detect_matrix_profile(
             {
                 "event_id": f"matrix-profile-{idx}",
                 "detector": "detect_matrix_profile",
-                "event_type": "pattern",
+                "event_type": "pattern_break",
                 "score": local_score,
                 "span": {"start": int(start), "end": int(end)},
                 "ts_start": _timestamp_at(timestamps_ms, int(start)),

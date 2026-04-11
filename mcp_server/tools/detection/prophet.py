@@ -134,11 +134,10 @@ def detect_prophet(
         seg_scores = z_scores[start:end]
         local_max = float(np.max(seg_scores))
         local_top_t = int(start + np.argmax(seg_scores))
-        event_type = 'spike' if (end - start) <= 2 else 'trend'
         ev: DetectionEvent = {
             'event_id': f'prophet-{seg_idx}',
             'detector': 'detect_prophet',
-            'event_type': event_type,
+            'event_type': 'forecast_residual_segment',
             'score': local_max,
             'span': {'start': start, 'end': end},
             'ts_start': _timestamp_at(timestamps_ms, start),

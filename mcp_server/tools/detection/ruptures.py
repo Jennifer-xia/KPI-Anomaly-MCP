@@ -225,7 +225,6 @@ def detect_ruptures(
             continue
         top_offset = int(np.argmax(np.abs(seg_values - left_mean)))
         top_t = int(event_start + top_offset)
-        event_type = "square" if (event_end - event_start) >= 6 else "drift"
         full_segment_start = int(event_start)
         full_segment_end = int(event_end)
         segment_len = int(full_segment_end - full_segment_start)
@@ -249,7 +248,7 @@ def detect_ruptures(
             {
                 "event_id": f"ruptures-{idx}",
                 "detector": "detect_ruptures",
-                "event_type": event_type,
+                "event_type": "change_anchor",
                 "score": local_score,
                 "span": {"start": int(anchor_start), "end": int(anchor_end)},
                 "ts_start": _timestamp_at(timestamps_ms, anchor_start),

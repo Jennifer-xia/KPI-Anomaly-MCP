@@ -139,12 +139,11 @@ def zscore_window(
         seg_z = z[start:end]
         local_argmax = int(np.argmax(seg_z))
         t_local = start + local_argmax
-        event_type = "spike" if (end - start) <= 4 else "outlier"
         events.append(
             {
                 "event_id": f"zscore-{seg_idx}",
                 "detector": "zscore",
-                "event_type": event_type,
+                "event_type": "point_extreme",
                 "score": float(seg_z.max()),
                 "span": {"start": int(start), "end": int(end)},
                 "ts_start": _timestamp_at(timestamps_ms, start),
