@@ -35,11 +35,11 @@ class TopPoint(TypedDict, total=False):
 
 class DetectionEvent(TypedDict, total=False):
     """
-    Unified detector event structure consumed by the executor,
-    classification helpers, and run-log analysis.
+    Unified detector event structure consumed by the executor
+    and run-log analysis.
 
     `event_type` is detector evidence semantics rather than the final anomaly taxonomy.
-    The final anomaly taxonomy is produced later by classification / verdict logic.
+    The final anomaly interpretation is produced later by LLM verdict logic.
     """
 
     event_id: str

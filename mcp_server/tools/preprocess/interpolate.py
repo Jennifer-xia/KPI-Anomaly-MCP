@@ -36,6 +36,7 @@ def _interpolate_on_target_grid(
     source_x: np.ndarray,
     *,
     max_gap_ms: int,
+    edge_fill_max_missing_points: int,
 ) -> np.ndarray:
     Tn, N = target_t.shape[0], source_x.shape[1]
     y = np.full((Tn, N), np.nan, dtype=float)
@@ -55,8 +56,18 @@ def _interpolate_on_target_grid(
             v_valid,
         ).astype(float)
 
-        outside = (target_t < t_valid[0]) | (target_t > t_valid[-1])
-        interp_vals[outside] = np.nan
+        left_outside = target_t < t_valid[0]
+        right_outside = target_t > t_valid[-1]
+        interp_vals[left_outside | right_outside] = np.nan
+
+        if int(edge_fill_max_missing_points) >= 0:
+            left_missing_count = int(np.sum(left_outside))
+            if 0 < left_missing_count <= int(edge_fill_max_missing_points):
+                interp_vals[left_outside] = float(v_valid[0])
+
+            right_missing_count = int(np.sum(right_outside))
+            if 0 < right_missing_count <= int(edge_fill_max_missing_points):
+                interp_vals[right_outside] = float(v_valid[-1])
 
         if max_gap_ms >= 0 and len(t_valid) >= 2:
             gaps = np.diff(t_valid)
@@ -79,6 +90,7 @@ def pre_resample(
     method: str = "linear",
     max_gap_sec: float = 300.0,
     target_timestamps_ms: Optional[List[int]] = None,
+    edge_fill_max_missing_points: int = 5,
 ) -> Dict[str, Any]:
     if method != "linear":
         raise ValueError("Only method='linear' is implemented in the current version.")
@@ -99,6 +111,8 @@ def pre_resample(
     max_gap_ms = int(round(float(max_gap_sec) * 1000.0))
     if max_gap_ms < 0:
         raise ValueError("max_gap_sec must be >= 0")
+    if int(edge_fill_max_missing_points) < 0:
+        raise ValueError("edge_fill_max_missing_points must be >= 0")
 
     t_d, x_d = _dedup_keep_last(t, x)
 
@@ -116,6 +130,7 @@ def pre_resample(
         source_t=t_d,
         source_x=x_d,
         max_gap_ms=max_gap_ms,
+        edge_fill_max_missing_points=int(edge_fill_max_missing_points),
     )
 
     filled_points = 0
@@ -130,6 +145,7 @@ def pre_resample(
         "dims": int(x_d.shape[1]),
         "target_interval_sec": float(target_interval_sec),
         "max_gap_sec": float(max_gap_sec),
+        "edge_fill_max_missing_points": int(edge_fill_max_missing_points),
         "filled_points": filled_points,
         "preserved_input_length": bool(target_t.shape[0] == x.shape[0]),
         "nan_ratio": float(np.isnan(y).mean()),

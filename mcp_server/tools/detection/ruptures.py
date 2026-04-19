@@ -123,6 +123,12 @@ def _ruptures_change_points(
     return sorted({int(cp) for cp in candidates if 0 < int(cp) < n})
 
 
+def _local_jump_magnitude(series: np.ndarray, cp: int) -> float:
+    if cp <= 0 or cp >= int(series.shape[0]):
+        return 0.0
+    return float(abs(float(series[int(cp)]) - float(series[int(cp) - 1])))
+
+
 def detect_ruptures(
     X: Any,
     timestamps_ms: Optional[List[int]] = None,
@@ -138,6 +144,7 @@ def detect_ruptures(
     min_event_anchor_points = int(cfg.get("min_event_anchor_points", 6))
     dominance_ratio_threshold = float(cfg.get("dominance_ratio_threshold", 1.18))
     dominance_margin = float(cfg.get("dominance_margin", 0.45))
+    sharpness_ratio_threshold = 0.25
 
     X_mat = _to_2d(X)
     T, N = X_mat.shape
@@ -216,8 +223,12 @@ def detect_ruptures(
         left_mean = float(left_means[cp]) if np.isfinite(left_means[cp]) else float(np.mean(series[left_bound:event_start]))
         right_mean = float(right_means[cp]) if np.isfinite(right_means[cp]) else float(np.mean(series[event_start:event_end]))
         delta = abs(right_mean - left_mean)
+        local_jump = _local_jump_magnitude(series, int(cp))
+        sharpness_ratio = float(local_jump / max(delta, 1e-8))
         local_score = float(scores[cp])
         if local_score < float(score_threshold):
+            continue
+        if sharpness_ratio < float(sharpness_ratio_threshold):
             continue
 
         seg_values = series[event_start:event_end]
@@ -278,6 +289,8 @@ def detect_ruptures(
                     "left_mean": float(left_mean),
                     "right_mean": float(right_mean),
                     "delta": float(delta),
+                    "local_jump": float(local_jump),
+                    "sharpness_ratio": float(sharpness_ratio),
                     "backend": "ruptures" if rpt is not None else "local_fallback",
                 },
             }

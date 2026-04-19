@@ -57,6 +57,29 @@ def _bridge_small_gaps(mask: np.ndarray, max_gap: int = 1) -> np.ndarray:
     return arr
 
 
+def _robust_scale(x: np.ndarray) -> float:
+    arr = np.asarray(x, dtype=float).reshape(-1)
+    finite = arr[np.isfinite(arr)]
+    if finite.size == 0:
+        return 1e-2
+    median = float(np.median(finite))
+    mad = float(np.median(np.abs(finite - median)))
+    sigma = 1.4826 * mad
+    if sigma < 1e-8:
+        sigma = float(np.std(finite))
+    return max(float(sigma), 1e-2)
+
+
+def _pooled_segment_scale(x: np.ndarray, split_idx: int) -> float:
+    left = np.asarray(x[:split_idx], dtype=float).reshape(-1)
+    right = np.asarray(x[split_idx:], dtype=float).reshape(-1)
+    if left.size == 0 or right.size == 0:
+        return _robust_scale(x)
+    left_resid = left - float(np.mean(left))
+    right_resid = right - float(np.mean(right))
+    return _robust_scale(np.concatenate([left_resid, right_resid], axis=0))
+
+
 def mean_shift_window(
     X: Any,
     timestamps_ms: Optional[List[int]] = None,
@@ -75,20 +98,26 @@ def mean_shift_window(
         raise ValueError("X must have at least 6 rows for mean-shift detection.")
 
     x = X2[:, 0]
-    sigma = np.asarray(baseline_sigma, dtype=float).reshape(-1) if baseline_sigma is not None else np.array([np.nanstd(x)])
-    sigma0 = float(np.nanmedian(sigma)) if sigma.size else float(np.nanstd(x))
-    sigma0 = max(sigma0, 1e-2)
+    if np.isnan(x).any():
+        raise ValueError("detect_mean_shift does not accept NaN values. Please preprocess missing points first.")
+    sigma = np.asarray(baseline_sigma, dtype=float).reshape(-1) if baseline_sigma is not None else np.array([], dtype=float)
+    sigma0_default = float(np.nanmedian(sigma)) if sigma.size else _robust_scale(np.diff(x) if T >= 3 else x)
+    sigma0_default = max(float(sigma0_default), 1e-2)
 
     z_scores = np.zeros(T, dtype=float)
     deltas = np.zeros(T, dtype=float)
     left_means = np.zeros(T, dtype=float)
     right_means = np.zeros(T, dtype=float)
-    for t in range(2, T - 2):
+    pooled_sigmas = np.full(T, sigma0_default, dtype=float)
+    min_context_points = max(2, int(min_continuous_points))
+    for t in range(int(min_context_points), T - int(min_context_points)):
         left_mean = float(np.nanmean(x[:t]))
         right_mean = float(np.nanmean(x[t:]))
         delta = abs(right_mean - left_mean)
+        sigma_t = sigma0_default if sigma.size else _pooled_segment_scale(x, t)
         deltas[t] = delta
-        z_scores[t] = delta / sigma0
+        pooled_sigmas[t] = max(float(sigma_t), 1e-2)
+        z_scores[t] = delta / pooled_sigmas[t]
         left_means[t] = left_mean
         right_means[t] = right_mean
 
@@ -96,6 +125,7 @@ def mean_shift_window(
     score = float(z_scores[top_t]) if T > 0 else 0.0
     left_mean = float(left_means[top_t])
     right_mean = float(right_means[top_t])
+    sigma0 = float(pooled_sigmas[top_t]) if T > 0 else sigma0_default
 
     exceed_mask = np.zeros(T, dtype=bool)
     if score >= float(threshold) and deltas[top_t] >= float(min_shift_delta):

@@ -98,6 +98,8 @@ def zscore_window(
         raise ValueError("X must have at least 3 rows for detection.")
 
     x = X2[:, 0]
+    if np.isnan(x).any():
+        raise ValueError("detect_zscore does not accept NaN values. Please preprocess missing points first.")
     if baseline_mu is not None and baseline_sigma is not None:
         mu = np.asarray(baseline_mu, dtype=float).reshape(-1)
         sigma = np.maximum(np.asarray(baseline_sigma, dtype=float).reshape(-1), eps)

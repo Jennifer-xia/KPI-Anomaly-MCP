@@ -138,7 +138,7 @@ def detect_matrix_profile(
     cfg = dict(config or {})
     window_size_points = int(cfg.get("window_size_points", 12))
     max_discords = int(cfg.get("max_discords", 1))
-    score_threshold = float(cfg.get("score_threshold", 3.8))
+    score_threshold = float(cfg.get("score_threshold", 2.5))
     min_event_points = int(cfg.get("min_event_points", 4))
     max_event_span_points = int(cfg.get("max_event_span_points", 12))
     exclusion_zone_ratio = float(cfg.get("exclusion_zone_ratio", 0.5))
@@ -157,6 +157,8 @@ def detect_matrix_profile(
     series = np.asarray(X_mat[:, 0], dtype=float)
     if np.isnan(series).any():
         raise ValueError("detect_matrix_profile does not accept NaN values. Please preprocess missing points first.")
+    series_median = float(np.median(series))
+    series_sigma = _robust_scale(series)
 
     subseq_count = int(T - window_size_points + 1)
     exclusion_zone_points = max(1, int(round(float(window_size_points) * float(exclusion_zone_ratio))))
@@ -193,6 +195,9 @@ def detect_matrix_profile(
         local_score = float(score_profile[int(start)])
         if local_score < float(score_threshold):
             continue
+        segment_peak_z = float(np.max(np.abs(series[int(start):int(end)] - series_median)) / max(series_sigma, 1e-8))
+        if segment_peak_z < 3.0:
+            continue
         events.append(
             {
                 "event_id": f"matrix-profile-{idx}",
@@ -215,6 +220,7 @@ def detect_matrix_profile(
                     "subsequence_end": int(end),
                     "window_size_points": int(window_size_points),
                     "edge_distance_points": int(edge_distance),
+                    "segment_peak_z": float(segment_peak_z),
                     "nearest_neighbor_distance": (
                         float(raw_profile[int(start)]) if np.isfinite(raw_profile[int(start)]) else None
                     ),

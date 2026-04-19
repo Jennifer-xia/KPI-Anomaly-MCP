@@ -7,7 +7,6 @@ from typing import Any, Callable, Dict, List, Optional
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
-from mcp_server.schemas.classification import AnomalyClassificationResult
 from mcp_server.schemas.review import SeasonalReferenceReviewResult
 
 mcp = FastMCP("mcp-anomaly-server")
@@ -28,13 +27,13 @@ class ZScoreConfig(BaseModel):
         default=99.7,
         ge=99.7,
         le=99.7,
-        description="Empirical Quantile Percentage. Strictly locked to 99.7 to prevent P-Hacking hallucination."
+        description="Fixed empirical quantile percentage used by the local spike detector."
     )
     min_continuous_points: int = Field(
         default=3,
         ge=3,
         le=3,
-        description="HARD RULE: Minimum consecutive points required is strictly locked to 3 to prevent noise reporting. Do not attempt to change this."
+        description="Fixed minimum consecutive points required for a returned detector fragment."
     )
 
 class MeanShiftConfig(BaseModel):
@@ -42,7 +41,7 @@ class MeanShiftConfig(BaseModel):
         default=3.0,
         ge=3.0,
         le=3.0,
-        description="Threshold for the drift Z-score. Strictly locked to 3.0."
+        description="Fixed drift Z-score threshold used by the sustained-offset detector."
     )
     min_shift_delta: float = Field(
         default=0.05,
@@ -53,7 +52,7 @@ class MeanShiftConfig(BaseModel):
         default=3,
         ge=3,
         le=3,
-        description="HARD RULE: Strictly locked to 3."
+        description="Fixed minimum consecutive points required for a returned detector fragment."
     )
 
 class MatrixProfileConfig(BaseModel):
@@ -67,13 +66,13 @@ class MatrixProfileConfig(BaseModel):
         default=1,
         ge=1,
         le=1,
-        description="Maximum number of compact discord subsequences to keep from the current window. Strictly locked to 1."
+        description="Fixed maximum number of compact discord subsequences returned from the current window."
     )
     score_threshold: float = Field(
-        default=3.8,
-        ge=3.8,
-        le=3.8,
-        description="Robust discord-score threshold. Strictly locked to 3.8."
+        default=2.5,
+        ge=2.5,
+        le=2.5,
+        description="Fixed robust discord-score threshold for the subsequence anomaly detector."
     )
     min_event_points: int = Field(
         default=4,
@@ -85,7 +84,7 @@ class MatrixProfileConfig(BaseModel):
         default=12,
         ge=12,
         le=12,
-        description="Maximum compact event span length returned to the main reasoning chain. Strictly locked to 12."
+        description="Fixed maximum compact event span length returned by this detector."
     )
     exclusion_zone_ratio: float = Field(
         default=0.5,
@@ -99,25 +98,25 @@ class ProphetConfig(BaseModel):
         default=3.0,
         ge=3.0,
         le=3.0,
-        description="Residual Z-score threshold after Prophet trend fitting. Strictly locked to 3.0."
+        description="Fixed residual Z-score threshold after Prophet trend fitting."
     )
     changepoint_prior_scale: float = Field(
         default=0.05,
         ge=0.05,
         le=0.05,
-        description="Prophet changepoint prior scale. Strictly locked to 0.05 to avoid P-hacking hallucination."
+        description="Fixed Prophet changepoint prior scale."
     )
     interval_width: float = Field(
         default=0.80,
         ge=0.80,
         le=0.80,
-        description="Prophet prediction interval width. Strictly locked to 0.80."
+        description="Fixed Prophet prediction interval width."
     )
     min_continuous_points: int = Field(
         default=3,
         ge=3,
         le=3,
-        description="HARD RULE: Minimum consecutive residual outlier points is strictly locked to 3."
+        description="Fixed minimum consecutive residual outlier points required for a returned fragment."
     )
 
 
@@ -126,13 +125,13 @@ class RupturesConfig(BaseModel):
         default=3.0,
         ge=3.0,
         le=3.0,
-        description="Robust local change-score threshold. Strictly locked to 3.0."
+        description="Fixed robust local change-score threshold."
     )
     min_segment_points: int = Field(
         default=4,
         ge=4,
         le=12,
-        description="Minimum points required on each side of a candidate change or restored segment."
+        description="Minimum points required on each side of a returned change anchor or short sustained segment."
     )
     max_change_points: int = Field(
         default=2,
@@ -159,12 +158,12 @@ class SeasonalReviewConfig(BaseModel):
         default=0.95,
         ge=0.0,
         le=1.0,
-        description="Minimum observed ratio required for the reference window to be allowed to override the first-stage result.",
+        description="Minimum observed ratio required for the reference window to be treated as trustworthy review context.",
     )
     severe_gap_min_points: int = Field(
         default=60,
         ge=1,
-        description="If the longest missing run inside the reference window reaches this value, the reference window is not allowed to override the first-stage result.",
+        description="If the longest missing run inside the reference window reaches this value, mark the reference window as weak context.",
     )
 
 
@@ -222,10 +221,6 @@ _PRE_RESAMPLE = _resolve_callable(
     "mcp_server.tools.preprocess.interpolate",
     ["pre_resample", "interpolate_resample", "resample_interpolate", "resample_by_interpolation"],
 )
-_PRE_SMOOTH = _resolve_callable(
-    "mcp_server.tools.preprocess.smooth",
-    ["pre_smooth", "smooth_series", "smooth_values", "smooth_window"],
-)
 _EXTRACT_FEATURES_BASIC = _resolve_callable(
     "mcp_server.tools.features.basic",
     ["extract_basic_features", "extract_features_basic"],
@@ -252,10 +247,6 @@ _DETECT_PROPHET = _resolve_callable(
     ["detect_prophet"],
 )
 
-_CLASSIFY_ANOMALY_EVENT = _resolve_callable(
-    "mcp_server.tools.classification.anomaly_type",
-    ["classify_anomaly_event"],
-)
 _REVIEW_SEASONAL_REFERENCE = _resolve_callable(
     "mcp_server.tools.review.seasonal_reference",
     ["review_seasonal_reference"],
@@ -272,6 +263,7 @@ def pre_resample(
     target_interval_sec: float = 60.0,
     max_gap_sec: float = 300.0,
     target_timestamps_ms: Optional[List[int]] = None,
+    edge_fill_max_missing_points: int = 5,
 ) -> Dict[str, Any]:
     """
     [CLIENT-OWNED PREPROCESS HELPER] Fills missing points and, when needed, rebuilds a regular time grid.
@@ -283,6 +275,8 @@ def pre_resample(
         max_gap_sec: Maximum gap to interpolate across. Larger gaps remain NaN.
         target_timestamps_ms: Optional explicit target timestamps. When provided, interpolation projects onto this
             fixed target window instead of rebuilding a fresh range from the source min/max.
+        edge_fill_max_missing_points: If the leading or trailing outside-gap length is within this many points,
+            fill it with the nearest observed value; otherwise keep NaN.
     Returns:
         JSON object containing regularized 'timestamps_ms' and interpolated 'X'.
     """
@@ -294,39 +288,7 @@ def pre_resample(
             "target_interval_sec": target_interval_sec,
             "max_gap_sec": max_gap_sec,
             "target_timestamps_ms": target_timestamps_ms,
-        },
-    )
-    return _to_dict_result(out)
-
-
-@mcp.tool(name="pre_smooth")
-def pre_smooth(
-    values: MatrixInput,
-    method: str = "moving_average",
-    window: int = 5,
-    alpha: float = 0.3,
-    return_residual: bool = False,
-) -> Dict[str, Any]:
-    """
-    [CLIENT-OWNED PREPROCESS HELPER] Applies smoothing as a deterministic preprocessing step before the LLM run.
-    If you want downstream detectors to operate on the residual-transformed signal, set return_residual=True.
-    Args:
-        values: 2D list of original data matrix. `null` placeholders are allowed and will be treated as NaN.
-        method: Smoothing method ('moving_average', etc.).
-        window: Window size for moving average.
-        alpha: Smoothing factor for EMA.
-        return_residual: Whether to return the noise residual.
-    Returns:
-        JSON object containing smoothed 'values'.
-    """
-    out = _call_adaptively(
-        _PRE_SMOOTH,
-        base_kwargs={
-            "values": values,
-            "method": method,
-            "window": window,
-            "alpha": alpha,
-            "return_residual": return_residual,
+            "edge_fill_max_missing_points": edge_fill_max_missing_points,
         },
     )
     return _to_dict_result(out)
@@ -376,18 +338,17 @@ def detect_zscore(
     config: Optional[ZScoreConfig] = None,
 ) -> Dict[str, Any]:
     """
-    [PHASE 3: DETECTION] Local robust z-score burst detector.
+    [PHASE 3: DETECTION] Local robust z-score detector for spikes and ultra-short bursts.
 
-    When to use:
-        Use for isolated spikes, ultra-short bursts, or compact local deviations that should remain direct local evidence.
-    When not to use:
-        Do not use for sustained regime changes or long post-change bodies.
+    Best fit:
+        Use when the abnormality is compact, locally prominent, and short in duration.
     Inputs:
-        X: 2D univariate matrix. `null` placeholders are allowed, but preprocessing should resolve missing points first.
+        X: 2D univariate matrix. `null` placeholders are allowed, but detector-ready inputs should be finite.
         timestamps_ms: Optional timestamps aligned with X.
-        config: Detector configuration for robust z-score thresholds.
-    Outputs:
-        DetectionResultBase-compatible JSON containing `score`, `threshold`, `events`, `top_point`, and `details`.
+        config: Detector configuration for fixed robust z-score thresholds.
+    Returns:
+        DetectionResultBase-compatible JSON. `events` contains detector-backed anomaly fragments in half-open
+        index form `[start, end)`, `top_point` is the most salient point, and `details` contains detector diagnostics.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -405,18 +366,17 @@ def detect_mean_shift(
     config: Optional[MeanShiftConfig] = None,
 ) -> Dict[str, Any]:
     """
-    [PHASE 3: DETECTION] Localized mean-shift / plateau detector.
+    [PHASE 3: DETECTION] Mean-shift detector for diffuse sustained offsets and soft plateaus.
 
-    When to use:
-        Use for weaker but persistent offsets, diffuse sustained shifts, or body confirmation around an existing sustained anchor.
-    When not to use:
-        Do not use as a standalone fallback for isolated spikes or to open an unrelated second segment when a stronger structured anchor already exists.
+    Best fit:
+        Use when the abnormality looks like a sustained offset, soft level change, or plateau-style body.
     Inputs:
-        X: 2D univariate matrix. `null` placeholders are allowed, but preprocessing should resolve missing points first.
+        X: 2D univariate matrix. `null` placeholders are allowed, but detector-ready inputs should be finite.
         timestamps_ms: Optional timestamps aligned with X.
         config: Detector configuration for sustained drift sensitivity.
-    Outputs:
-        DetectionResultBase-compatible JSON containing `score`, `threshold`, `events`, `top_point`, and `details`.
+    Returns:
+        DetectionResultBase-compatible JSON. `events` contains detector-backed anomaly fragments in half-open
+        index form `[start, end)`, `top_point` is the most salient point, and `details` contains detector diagnostics.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -434,18 +394,17 @@ def detect_matrix_profile(
     config: Optional[MatrixProfileConfig] = None,
 ) -> Dict[str, Any]:
     """
-    [PHASE 3: DETECTION] Matrix Profile compact subsequence-anomaly detector.
+    [PHASE 3: DETECTION] Matrix-profile detector for compact local shape breaks.
 
-    When to use:
-        Use for one clear compact abnormal subsequence, local shape destruction, or a discord-like local anomaly.
-    When not to use:
-        Do not use as a sparse isolated-point fallback or as justification for long regime-wide alarms.
+    Best fit:
+        Use when the abnormality is a short discord-like subsequence or a compact local pattern break.
     Inputs:
-        X: 2D univariate matrix. `null` placeholders are allowed, but preprocessing should resolve missing points first.
+        X: 2D univariate matrix. `null` placeholders are allowed, but detector-ready inputs should be finite.
         timestamps_ms: Optional timestamps aligned with X.
         config: Detector configuration for subsequence window size and discord controls.
-    Outputs:
-        DetectionResultBase-compatible JSON containing `score`, `threshold`, `events`, `top_point`, and `details`.
+    Returns:
+        DetectionResultBase-compatible JSON. `events` contains detector-backed anomaly fragments in half-open
+        index form `[start, end)`, `top_point` is the most salient point, and `details` contains detector diagnostics.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -463,18 +422,18 @@ def detect_ruptures(
     config: Optional[RupturesConfig] = None,
 ) -> Dict[str, Any]:
     """
-    [PHASE 3: DETECTION] Change-point / segment detector for sustained anomalies.
+    [PHASE 3: DETECTION] Change-point detector for structured steps, plateaus, and abrupt segment changes.
 
-    When to use:
-        Use for structured level shifts, plateaus, or compact sustained anchors when the window needs a detector-backed anchor for later body restoration.
-    When not to use:
-        Do not use merely because the window is noisy or has a large head-tail gap; exact compact spans are anchors first, not automatic final alarms in noisy windows.
+    Best fit:
+        Use when the window contains a clear level shift, step, or plateau boundary that should be anchored by a
+        detector-backed change segment.
     Inputs:
-        X: 2D univariate matrix. `null` placeholders are allowed, but preprocessing should resolve missing points first.
+        X: 2D univariate matrix. `null` placeholders are allowed, but detector-ready inputs should be finite.
         timestamps_ms: Optional timestamps aligned with X.
         config: Detector configuration for robust change-score thresholds and segmentation controls.
-    Outputs:
-        DetectionResultBase-compatible JSON containing `score`, `threshold`, `events`, `top_point`, and `details`.
+    Returns:
+        DetectionResultBase-compatible JSON. `events` contains detector-backed anomaly fragments in half-open
+        index form `[start, end)`, `top_point` is the most salient point, and `details` contains detector diagnostics.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -492,18 +451,18 @@ def detect_prophet(
     config: Optional[ProphetConfig] = None,
 ) -> Dict[str, Any]:
     """
-    [PHASE 3: DETECTION] Prophet forecast-residual detector.
+    [PHASE 3: DETECTION] Prophet forecast-residual detector for contextual mismatch.
 
-    When to use:
-        Use when the window resembles a trend or expectation break better judged through forecast residuals than raw level alone.
-    When not to use:
-        Do not use for simple local spikes or compact subsequence anomalies that are better handled by local detectors.
+    Best fit:
+        Use when the abnormality is better expressed as a trend break, expectation breakage, or sustained residual
+        mismatch relative to a fitted forecast.
     Inputs:
-        X: 2D univariate matrix. `null` placeholders are allowed, but preprocessing should resolve missing points first.
+        X: 2D univariate matrix. `null` placeholders are allowed, but detector-ready inputs should be finite.
         timestamps_ms: Optional timestamps aligned with X.
         config: Detector configuration for Prophet residual thresholds and changepoint sensitivity.
-    Outputs:
-        DetectionResultBase-compatible JSON containing `score`, `threshold`, `events`, `top_point`, and `details`.
+    Returns:
+        DetectionResultBase-compatible JSON. `events` contains detector-backed anomaly fragments in half-open
+        index form `[start, end)`, `top_point` is the most salient point, and `details` contains detector diagnostics.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -514,46 +473,8 @@ def detect_prophet(
     return _to_dict_result(out)
 
 
-@mcp.tool(name="classify_anomaly_event")
-def classify_anomaly_event(
-    event: Optional[Dict[str, Any]] = None,
-    config: Optional[Dict[str, Any]] = None,
-    **kwargs: Any,
-) -> AnomalyClassificationResult:
-    """
-    [AUXILIARY CLASSIFICATION] Maps detector evidence into a compact anomaly taxonomy.
-
-    When to use:
-        Use only as auxiliary morphology labeling after detector evidence already exists.
-        The classifier should summarize the anomaly shape family, not decide whether an anomaly exists.
-    When not to use:
-        Do not use this tool as the only evidence for reporting a final span.
-    Inputs:
-        event: A single DetectionEvent dict from a detection tool, or window-level summary fields via kwargs.
-        config: Classification configuration.
-    Outputs:
-        AnomalyClassificationResult with one primary type and optional secondary candidates.
-        Supported formal anomaly types are:
-        - outlier_anomaly
-        - seasonal_anomaly
-        - pattern_anomaly
-        - level_shift_anomaly
-        - drift_anomaly
-    """
-    result = _CLASSIFY_ANOMALY_EVENT(
-        event=event,
-        config=config,
-        **kwargs,
-    )
-    if not isinstance(result, dict):
-        raise TypeError("classify_anomaly_event must return a dict-like result.")
-    return result  # type: ignore[return-value]
-
-
 @mcp.tool(name="review_seasonal_reference")
 def review_seasonal_reference(
-    candidate_records: Optional[List[Dict[str, Any]]] = None,
-    pool_summary: Optional[Dict[str, Any]] = None,
     final_spans: Optional[List[List[int]]] = None,
     raw_verdict_spans: Optional[List[List[int]]] = None,
     suppressed_evidence_spans: Optional[List[List[int]]] = None,
@@ -566,15 +487,13 @@ def review_seasonal_reference(
     config: Optional[SeasonalReviewConfig] = None,
 ) -> SeasonalReferenceReviewResult:
     """
-    [PHASE 4: SEASONAL REFERENCE REVIEW] Reviews the current window against a fixed same-KPI reference day.
-    Use this tool after first-stage detector/classifier evidence has been gathered and before the final verdict.
+    [PHASE 4: SEASONAL REFERENCE REVIEW] Compare the current window against the fixed same-KPI reference day.
+    Use this tool after two detector calls and before the final verdict.
     Args:
-        candidate_records: Structured first-stage candidate pool records. Client-owned and injected automatically.
-        pool_summary: Lightweight candidate-pool summary. Client-owned and injected automatically.
-        final_spans: First-stage current final candidate spans (closed dense intervals [l, r]).
-        raw_verdict_spans: Raw candidate spans before deterministic postprocessing.
-        suppressed_evidence_spans: Tool-supported spans that were suppressed during first-stage reasoning.
-        span_decisions: First-stage per-span decision records.
+        final_spans: Current final spans (closed dense intervals [l, r]).
+        raw_verdict_spans: Detector-backed spans before the final review decision.
+        suppressed_evidence_spans: Tool-supported spans that are currently not selected.
+        span_decisions: Current per-span decision records.
         kpi_id: KPI identifier. Client-owned and injected automatically.
         current_csv_path: Current KPI CSV path. Client-owned and injected automatically.
         window_idx: Dense daily window index. Client-owned and injected automatically.
@@ -582,7 +501,8 @@ def review_seasonal_reference(
         observed_mask: Current observed-mask vector. Client-owned and injected automatically.
         config: Seasonal review configuration.
     Returns:
-        SeasonalReferenceReviewResult object containing reference-window quality, candidate reviews, and a recommendation.
+        SeasonalReferenceReviewResult object containing the preprocessed reference window, reference quality, and
+        simple span-vs-reference comparison notes. This tool provides review context and does not make the final verdict.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     result = _REVIEW_SEASONAL_REFERENCE(
@@ -591,8 +511,6 @@ def review_seasonal_reference(
         window_idx=window_idx,
         current_values=current_values,
         observed_mask=observed_mask,
-        candidate_records=candidate_records,
-        pool_summary=pool_summary,
         final_spans=final_spans,
         raw_verdict_spans=raw_verdict_spans,
         suppressed_evidence_spans=suppressed_evidence_spans,
