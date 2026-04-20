@@ -6,7 +6,7 @@ from typing import Dict, Optional
 
 REFERENCE_CSV_BY_KPI: Dict[str, str] = {
     "02e99bd4f6cfb33f": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\02e99bd4f6cfb33f\2017-05-10.csv",
-    "09513ae3e75778a3": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\09513ae3e75778a3\2017-07-13.csv",
+    "09513ae3e75778a3": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\09513ae3e75778a3\2017-07-09.csv",
     "18fbb1d5a5dc099d": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\18fbb1d5a5dc099d\2017-05-07.csv",
     "1c35dbf57f55f5e4": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\1c35dbf57f55f5e4\2017-06-24.csv",
     "40e25005ff8992bd": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\40e25005ff8992bd\2017-07-24.csv",
@@ -20,7 +20,7 @@ REFERENCE_CSV_BY_KPI: Dict[str, str] = {
     "a40b1df87e3f1c87": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\a40b1df87e3f1c87\2017-05-06.csv",
     "a5bf5d65261d859a": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\a5bf5d65261d859a\2017-05-08.csv",
     "affb01ca2b4f0b45": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\affb01ca2b4f0b45\2017-05-21.csv",
-    "c58bfcbacb2822d1": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\c58bfcbacb2822d1\2017-07-02.csv",
+    "c58bfcbacb2822d1": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\c58bfcbacb2822d1\2017-06-01.csv",
     "cff6d3c01e6a6bfa": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\cff6d3c01e6a6bfa\2017-05-21.csv",
     "da403e4e3f87c9e0": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\da403e4e3f87c9e0\2017-07-07.csv",
     "e0770391decc44ce": r"D:\AIOps\KPI-Anomaly-Detection-master\Preliminary_dataset\train_by_day\60s\e0770391decc44ce\2017-04-04.csv",

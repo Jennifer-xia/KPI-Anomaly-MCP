@@ -1,0 +1,105 @@
+{
+  "false_positive_window_count": 2,
+  "summary": {
+    "roughness_isolation_ratio_mean": 7.559799002979442,
+    "roughness_isolation_ratio_median": 7.559799002979442,
+    "range_isolation_ratio_mean": 4.698233020424702,
+    "range_isolation_ratio_median": 4.698233020424702,
+    "energy_isolation_ratio_mean": 10.96914051924619,
+    "energy_isolation_ratio_median": 10.96914051924619
+  },
+  "top_fp_kpis": [
+    {
+      "kpi_id": "1c35dbf57f55f5e4",
+      "count": 1
+    },
+    {
+      "kpi_id": "a5bf5d65261d859a",
+      "count": 1
+    }
+  ],
+  "windows": [
+    {
+      "kpi_id": "a5bf5d65261d859a",
+      "date": "2017-05-10",
+      "window_idx": 11,
+      "predicted_span": [
+        2,
+        13
+      ],
+      "predicted_positive_count": 12,
+      "event_score": 2.582068668787977,
+      "observed_points_in_span": 12,
+      "segment_peak_z": 5.619900189368086,
+      "segment_roughness": 0.33333333243018176,
+      "segment_oscillation": 0.2,
+      "cluster_cardinality": 1,
+      "cluster_span_points": 0,
+      "preprocessing_meta": {},
+      "context_metrics": {
+        "segment_length": 12,
+        "segment_mean": 0.5972222213944166,
+        "context_mean": 0.01190476225957143,
+        "segment_std": 0.4880912048996526,
+        "context_std": 0.04292323074909332,
+        "segment_range": 1.33333337307,
+        "context_range": 0.166666671634,
+        "segment_energy": 0.45833333084975,
+        "context_energy": 0.022108844196346945,
+        "segment_roughness": 0.33333333243018176,
+        "context_roughness": 0.02564102640523077,
+        "left_roughness": 0.0,
+        "right_roughness": 0.01515151560309091,
+        "segment_oscillation": 0.2,
+        "context_oscillation": 0.08333333333333333,
+        "left_oscillation": 0.0,
+        "right_oscillation": 0.0,
+        "roughness_isolation_ratio": 12.9999995773251,
+        "range_isolation_ratio": 7.999999999988001,
+        "energy_isolation_ratio": 20.730768500575014,
+        "mean_shift_sigma_ratio": 13.6363793898997
+      }
+    },
+    {
+      "kpi_id": "1c35dbf57f55f5e4",
+      "date": "2017-06-28",
+      "window_idx": 8,
+      "predicted_span": [
+        11,
+        22
+      ],
+      "predicted_positive_count": 12,
+      "event_score": 2.155780874726645,
+      "observed_points_in_span": 12,
+      "segment_peak_z": 3.5726316105024916,
+      "segment_roughness": 55.18181818181818,
+      "segment_oscillation": 0.7,
+      "cluster_cardinality": 1,
+      "cluster_span_points": 0,
+      "preprocessing_meta": {},
+      "context_metrics": {
+        "segment_length": 12,
+        "segment_mean": 1155.4375,
+        "context_mean": 1172.2391304347825,
+        "segment_std": 43.397328546812645,
+        "context_std": 34.19377452244315,
+        "segment_range": 158.0625,
+        "context_range": 113.1875,
+        "segment_energy": 34.458333333333336,
+        "context_energy": 28.536625708884674,
+        "segment_roughness": 55.18181818181818,
+        "context_roughness": 26.03409090909091,
+        "left_roughness": 24.0875,
+        "right_roughness": 29.045454545454547,
+        "segment_oscillation": 0.7,
+        "context_oscillation": 0.5714285714285714,
+        "left_oscillation": 0.4444444444444444,
+        "right_oscillation": 0.7,
+        "roughness_isolation_ratio": 2.1195984286337843,
+        "range_isolation_ratio": 1.3964660408614025,
+        "energy_isolation_ratio": 1.2075125379173677,
+        "mean_shift_sigma_ratio": 0.49136518765293746
+      }
+    }
+  ]
+}

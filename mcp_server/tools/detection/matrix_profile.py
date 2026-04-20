@@ -121,6 +121,34 @@ def _pick_discord_indices(
     return selected
 
 
+def _pick_local_maxima_indices(score_profile: np.ndarray, *, score_threshold: float) -> List[int]:
+    scores = np.asarray(score_profile, dtype=float).reshape(-1)
+    n = int(scores.shape[0])
+    maxima: List[int] = []
+    for idx in range(n):
+        score = float(scores[idx])
+        if score < float(score_threshold):
+            continue
+        left = float(scores[idx - 1]) if idx - 1 >= 0 else -np.inf
+        right = float(scores[idx + 1]) if idx + 1 < n else -np.inf
+        if score >= left and score >= right:
+            maxima.append(int(idx))
+    return maxima
+
+
+def _cluster_candidate_indices(indices: List[int], *, merge_gap_points: int) -> List[List[int]]:
+    if not indices:
+        return []
+    sorted_indices = sorted(int(idx) for idx in indices)
+    clusters: List[List[int]] = [[sorted_indices[0]]]
+    for idx in sorted_indices[1:]:
+        if int(idx) - int(clusters[-1][-1]) <= int(merge_gap_points):
+            clusters[-1].append(int(idx))
+        else:
+            clusters.append([int(idx)])
+    return clusters
+
+
 def _pick_top_point(series: np.ndarray, start: int, end: int) -> int:
     segment = np.asarray(series[start:end], dtype=float)
     if segment.size == 0:
@@ -130,6 +158,136 @@ def _pick_top_point(series: np.ndarray, start: int, end: int) -> int:
     return int(start + offset)
 
 
+def _segment_shape_stats(segment: np.ndarray) -> Tuple[float, float]:
+    arr = np.asarray(segment, dtype=float).reshape(-1)
+    if arr.size < 3:
+        return 0.0, 0.0
+    diff = np.diff(arr)
+    roughness = float(np.mean(np.abs(diff))) if diff.size > 0 else 0.0
+    if diff.size < 2:
+        return roughness, 0.0
+    sign_changes = int(np.sum(np.sign(diff[:-1]) * np.sign(diff[1:]) < 0))
+    oscillation = float(sign_changes / max(1, diff.size - 1))
+    return roughness, oscillation
+
+
+def _segment_context_isolation_stats(
+    *,
+    series: np.ndarray,
+    start: int,
+    end: int,
+) -> Tuple[float, float]:
+    seg = np.asarray(series[int(start) : int(end)], dtype=float).reshape(-1)
+    seg_len = int(seg.size)
+    if seg_len <= 0:
+        return 0.0, 0.0
+    left = np.asarray(series[max(0, int(start) - seg_len) : int(start)], dtype=float).reshape(-1)
+    right = np.asarray(series[int(end) : min(len(series), int(end) + seg_len)], dtype=float).reshape(-1)
+    context = np.concatenate([left, right]) if left.size or right.size else np.asarray([], dtype=float)
+    if context.size == 0:
+        return 0.0, 0.0
+
+    seg_mean = float(np.mean(seg))
+    ctx_mean = float(np.mean(context))
+    seg_range = float(np.max(seg) - np.min(seg)) if seg.size else 0.0
+    ctx_range = float(np.max(context) - np.min(context)) if context.size else 0.0
+    seg_energy = float(np.mean(np.abs(seg - seg_mean))) if seg.size else 0.0
+    ctx_energy = float(np.mean(np.abs(context - ctx_mean))) if context.size else 0.0
+    return (
+        float(seg_range / max(ctx_range, 1e-8)),
+        float(seg_energy / max(ctx_energy, 1e-8)),
+    )
+
+
+def _is_low_complexity_weak_shape(
+    *,
+    local_score: float,
+    segment_peak_z: float,
+    segment_roughness: float,
+    cluster_cardinality: int,
+    cluster_span_points: int,
+) -> bool:
+    # Reject small, low-complexity subsequences that look like weak micro-plateaus
+    # rather than truly compact pattern breaks.
+    return bool(
+        segment_roughness < 0.25
+        and cluster_cardinality <= 2
+        and cluster_span_points <= 3
+        and local_score < 3.2
+        and segment_peak_z < 5.5
+    )
+
+
+def _is_non_isolated_true_shape(
+    *,
+    local_score: float,
+    segment_peak_z: float,
+    cluster_cardinality: int,
+    range_isolation_ratio: float,
+    energy_isolation_ratio: float,
+) -> bool:
+    return bool(
+        cluster_cardinality <= 2
+        and local_score < 2.25
+        and segment_peak_z < 4.0
+        and range_isolation_ratio < 1.1
+        and energy_isolation_ratio < 1.15
+    )
+
+
+def _is_low_complexity_micro_platform(
+    *,
+    local_score: float,
+    segment_peak_z: float,
+    segment_roughness: float,
+    segment_oscillation: float,
+    cluster_cardinality: int,
+    cluster_span_points: int,
+    range_isolation_ratio: float,
+    energy_isolation_ratio: float,
+) -> bool:
+    if segment_roughness >= 0.2:
+        return False
+    sparse_cluster = bool(
+        cluster_cardinality >= 3
+        and cluster_span_points >= 4
+        and local_score < 3.0
+        and segment_peak_z < 3.5
+        and range_isolation_ratio < 0.9
+        and energy_isolation_ratio < 1.1
+    )
+    weak_micro_step = bool(
+        cluster_cardinality <= 2
+        and cluster_span_points <= 3
+        and segment_oscillation < 0.3
+        and local_score < 2.7
+        and range_isolation_ratio < 1.6
+        and energy_isolation_ratio < 1.6
+    )
+    return bool(sparse_cluster or weak_micro_step)
+
+
+def _is_non_isolated_rough_segment(
+    *,
+    local_score: float,
+    segment_peak_z: float,
+    segment_roughness: float,
+    cluster_cardinality: int,
+    roughness_isolation_ratio: float,
+    range_isolation_ratio: float,
+    energy_isolation_ratio: float,
+) -> bool:
+    return bool(
+        cluster_cardinality <= 1
+        and segment_roughness >= 20.0
+        and local_score < 2.6
+        and segment_peak_z < 5.0
+        and roughness_isolation_ratio < 1.0
+        and range_isolation_ratio < 0.8
+        and energy_isolation_ratio < 0.8
+    )
+
+
 def detect_matrix_profile(
     X: Any,
     timestamps_ms: Optional[List[int]] = None,
@@ -137,10 +295,10 @@ def detect_matrix_profile(
 ) -> Dict[str, Any]:
     cfg = dict(config or {})
     window_size_points = int(cfg.get("window_size_points", 12))
-    max_discords = int(cfg.get("max_discords", 1))
-    score_threshold = float(cfg.get("score_threshold", 2.5))
+    max_discords = int(cfg.get("max_discords", 2))
+    score_threshold = float(cfg.get("score_threshold", 2.0))
     min_event_points = int(cfg.get("min_event_points", 4))
-    max_event_span_points = int(cfg.get("max_event_span_points", 12))
+    max_event_span_points = int(cfg.get("max_event_span_points", 16))
     exclusion_zone_ratio = float(cfg.get("exclusion_zone_ratio", 0.5))
 
     X_mat = _to_2d(X)
@@ -173,30 +331,122 @@ def detect_matrix_profile(
         )
 
     score_profile = _profile_to_scores(raw_profile)
-    discord_indices = _pick_discord_indices(
+    maxima_indices = _pick_local_maxima_indices(
         score_profile,
         score_threshold=float(score_threshold),
-        max_discords=int(max_discords),
-        min_gap_points=max(int(min_event_points), int(window_size_points)),
     )
+    if not maxima_indices:
+        maxima_indices = _pick_discord_indices(
+            score_profile,
+            score_threshold=float(score_threshold),
+            max_discords=max(int(max_discords) * 2, 2),
+            min_gap_points=max(int(min_event_points), max(2, int(window_size_points) // 3)),
+        )
+    clusters = _cluster_candidate_indices(
+        maxima_indices,
+        merge_gap_points=max(2, int(window_size_points) // 3),
+    )
+    ranked_clusters = sorted(
+        clusters,
+        key=lambda cluster: max(float(score_profile[int(idx)]) for idx in cluster),
+        reverse=True,
+    )[: int(max_discords)]
 
     events: List[DetectionEvent] = []
     covered_points = np.zeros(T, dtype=bool)
-    for idx, start in enumerate(discord_indices):
-        span_len = min(int(window_size_points), int(max_event_span_points))
-        end = int(min(T, int(start) + int(span_len)))
+    discord_indices: List[int] = []
+    for idx, cluster in enumerate(ranked_clusters):
+        discord_indices.extend(int(item) for item in cluster)
+        best_start = int(max(cluster, key=lambda item: float(score_profile[int(item)])))
+        start = int(min(cluster))
+        end = int(min(T, max(cluster) + int(window_size_points)))
+        if (end - start) > int(max_event_span_points):
+            half_extra = max(0, int(max_event_span_points) - int(window_size_points)) // 2
+            start = int(max(0, best_start - half_extra))
+            end = int(min(T, start + int(max_event_span_points)))
         if (end - int(start)) < int(min_event_points):
             continue
         edge_distance = int(min(int(start), max(0, T - int(end))))
-        # Boundary subsequences are too brittle to treat as formal compact alarms in this first rollout.
-        if edge_distance < 2:
+        if edge_distance < 1:
             continue
         top_t = _pick_top_point(series, int(start), int(end))
-        local_score = float(score_profile[int(start)])
+        local_score = float(max(score_profile[int(item)] for item in cluster))
         if local_score < float(score_threshold):
             continue
-        segment_peak_z = float(np.max(np.abs(series[int(start):int(end)] - series_median)) / max(series_sigma, 1e-8))
-        if segment_peak_z < 3.0:
+        segment = np.asarray(series[int(start):int(end)], dtype=float)
+        segment_peak_z = float(np.max(np.abs(segment - series_median)) / max(series_sigma, 1e-8))
+        if segment_peak_z < 2.5:
+            continue
+        segment_roughness, segment_oscillation = _segment_shape_stats(segment)
+        range_isolation_ratio, energy_isolation_ratio = _segment_context_isolation_stats(
+            series=series,
+            start=int(start),
+            end=int(end),
+        )
+        cluster_cardinality = int(len(cluster))
+        cluster_span_points = int(max(cluster) - min(cluster)) if cluster else 0
+        ctx_roughness = float(
+            max(
+                1e-8,
+                _segment_shape_stats(
+                    np.concatenate(
+                        [
+                            np.asarray(series[max(0, int(start) - int(end - start)) : int(start)], dtype=float).reshape(-1),
+                            np.asarray(series[int(end) : min(len(series), int(end) + int(end - start))], dtype=float).reshape(-1),
+                        ]
+                    )
+                    if (
+                        max(0, int(start) - int(end - start)) < int(start)
+                        or int(end) < min(len(series), int(end) + int(end - start))
+                    )
+                    else np.asarray([], dtype=float)
+                )[0]
+            )
+        )
+        roughness_isolation_ratio = float(segment_roughness / max(ctx_roughness, 1e-8))
+        if (
+            cluster_cardinality >= 5
+            and cluster_span_points >= 4
+            and segment_oscillation < 0.3
+            and segment_roughness < 1.0
+        ):
+            continue
+        if _is_low_complexity_weak_shape(
+            local_score=local_score,
+            segment_peak_z=segment_peak_z,
+            segment_roughness=segment_roughness,
+            cluster_cardinality=cluster_cardinality,
+            cluster_span_points=cluster_span_points,
+        ):
+            continue
+        if _is_non_isolated_true_shape(
+            local_score=local_score,
+            segment_peak_z=segment_peak_z,
+            cluster_cardinality=cluster_cardinality,
+            range_isolation_ratio=range_isolation_ratio,
+            energy_isolation_ratio=energy_isolation_ratio,
+        ):
+            continue
+        if _is_non_isolated_rough_segment(
+            local_score=local_score,
+            segment_peak_z=segment_peak_z,
+            segment_roughness=segment_roughness,
+            cluster_cardinality=cluster_cardinality,
+            roughness_isolation_ratio=roughness_isolation_ratio,
+            range_isolation_ratio=range_isolation_ratio,
+            energy_isolation_ratio=energy_isolation_ratio,
+        ):
+            continue
+        if _is_low_complexity_micro_platform(
+            local_score=local_score,
+            segment_peak_z=segment_peak_z,
+            segment_roughness=segment_roughness,
+            segment_oscillation=segment_oscillation,
+            cluster_cardinality=cluster_cardinality,
+            cluster_span_points=cluster_span_points,
+            range_isolation_ratio=range_isolation_ratio,
+            energy_isolation_ratio=energy_isolation_ratio,
+        ):
             continue
         events.append(
             {
@@ -218,11 +468,20 @@ def detect_matrix_profile(
                 "details": {
                     "subsequence_start": int(start),
                     "subsequence_end": int(end),
+                    "cluster_starts": [int(item) for item in cluster],
+                    "cluster_best_start": int(best_start),
                     "window_size_points": int(window_size_points),
                     "edge_distance_points": int(edge_distance),
                     "segment_peak_z": float(segment_peak_z),
+                    "segment_roughness": float(segment_roughness),
+                    "segment_oscillation": float(segment_oscillation),
+                    "cluster_cardinality": int(cluster_cardinality),
+                    "cluster_span_points": int(cluster_span_points),
+                    "roughness_isolation_ratio": float(roughness_isolation_ratio),
+                    "range_isolation_ratio": float(range_isolation_ratio),
+                    "energy_isolation_ratio": float(energy_isolation_ratio),
                     "nearest_neighbor_distance": (
-                        float(raw_profile[int(start)]) if np.isfinite(raw_profile[int(start)]) else None
+                        float(raw_profile[int(best_start)]) if np.isfinite(raw_profile[int(best_start)]) else None
                     ),
                     "exclusion_zone_points": int(exclusion_zone_points),
                     "backend": backend,
@@ -231,7 +490,7 @@ def detect_matrix_profile(
         )
         covered_points[int(start) : int(end)] = True
 
-    ranked_indices = sorted(discord_indices, key=lambda idx: float(score_profile[int(idx)]), reverse=True)
+    ranked_indices = sorted(set(discord_indices), key=lambda idx: float(score_profile[int(idx)]), reverse=True)
     if ranked_indices:
         global_top_start = int(ranked_indices[0])
     else:

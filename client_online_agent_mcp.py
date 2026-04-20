@@ -52,7 +52,7 @@ DEFAULT_KPI_PA_DELAY_POINTS = int(os.getenv("KPI_PA_DELAY_POINTS", "7"))
 
 DEFAULT_KPI_CASES: Dict[str, str] = {
     "02e99bd4f6cfb33f": "2017-05-12",
-    "09513ae3e75778a3": "2017-07-15",
+    "09513ae3e75778a3": "2017-07-06",
     "18fbb1d5a5dc099d": "2017-05-09",
     "1c35dbf57f55f5e4": "2017-06-28",
     "40e25005ff8992bd": "2017-07-26",
@@ -62,11 +62,11 @@ DEFAULT_KPI_CASES: Dict[str, str] = {
     "8bef9af9a922e0b3": "2017-05-23",
     "8c892e5525f3e491": "2017-04-05",
     "9bd90500bfd11edb": "2017-05-04",
-    "9ee5879409dccef9": "2017-05-24",
+    "9ee5879409dccef9": "2017-05-19",
     "a40b1df87e3f1c87": "2017-05-11",
     "a5bf5d65261d859a": "2017-05-10",
     "affb01ca2b4f0b45": "2017-05-23",
-    "c58bfcbacb2822d1": "2017-07-04",
+    "c58bfcbacb2822d1": "2017-07-17",
     "cff6d3c01e6a6bfa": "2017-05-23",
     "da403e4e3f87c9e0": "2017-07-08",
     "e0770391decc44ce": "2017-04-05",
@@ -363,6 +363,79 @@ def _summarize_tool_arguments_for_trace(args: Dict[str, Any]) -> Dict[str, Any]:
         else:
             out[key] = copy.deepcopy(value)
     return out
+
+
+def _compress_detector_event_for_llm(event: Any) -> Any:
+    if not isinstance(event, dict):
+        return event
+    out: Dict[str, Any] = {}
+    detector = event.get("detector")
+    if detector is not None:
+        out["detector"] = detector
+    event_type = event.get("event_type")
+    if event_type is not None:
+        out["event_type"] = event_type
+    span = event.get("span")
+    if isinstance(span, dict):
+        try:
+            start = int(span.get("start"))
+            end = int(span.get("end"))
+            if start >= 0 and end > start:
+                out["span"] = {"start": start, "end": end}
+        except Exception:
+            pass
+    return out
+
+
+def _sanitize_tool_result_for_llm(tool_name: str, parsed_result: Any) -> Any:
+    if tool_name == "review_seasonal_reference" and isinstance(parsed_result, dict):
+        raw_error = parsed_result.get("error")
+        if isinstance(raw_error, str) and raw_error.strip():
+            return {"error": raw_error.strip()}
+
+        sanitized_quality: Dict[str, Any] = {}
+        raw_quality = parsed_result.get("reference_window_quality")
+        if isinstance(raw_quality, dict):
+            for key in ["usable_for_reference", "observed_ratio", "is_severe_gap"]:
+                if key in raw_quality:
+                    sanitized_quality[key] = _compress_payload(raw_quality[key])
+
+        return {
+            "review_type": parsed_result.get("review_type", "seasonal_reference_review"),
+            "reference_window_quality": sanitized_quality,
+            "reference_values": copy.deepcopy(parsed_result.get("reference_values", [])),
+            "reference_observed_mask": copy.deepcopy(parsed_result.get("reference_observed_mask", [])),
+        }
+
+    compressed = _compress_payload(parsed_result)
+    if not isinstance(compressed, dict):
+        return compressed
+
+    raw_error = compressed.get("error")
+    if isinstance(raw_error, str) and raw_error.strip():
+        return {"error": raw_error.strip()}
+
+    if tool_name.startswith("detect_"):
+        sanitized_events: List[Dict[str, Any]] = []
+        for event in list(compressed.get("events") or []):
+            sanitized_event = _compress_detector_event_for_llm(event)
+            if isinstance(sanitized_event, dict) and sanitized_event:
+                sanitized_events.append(sanitized_event)
+        return {
+            "detector": compressed.get("detector", tool_name),
+            "events": sanitized_events,
+        }
+
+    return compressed
+
+
+def _serialize_tool_result_for_llm(tool_name: str, llm_visible_result: Any) -> str:
+    result_str = json.dumps(llm_visible_result, ensure_ascii=False)
+    max_chars = 12000 if tool_name == "review_seasonal_reference" else 800
+    if len(result_str) > max_chars:
+        keep_chars = 9000 if tool_name == "review_seasonal_reference" else 600
+        result_str = result_str[:keep_chars] + "... [Payload Too Long, Truncated by System]"
+    return result_str
 
 
 def _tool_result_error_message(parsed_result: Any) -> Optional[str]:
@@ -729,6 +802,107 @@ def _resolve_review_final_spans(
         window_points=window_points,
     )
     return normalized_spans
+
+
+def _collect_final_turn_candidate_spans_from_trace(
+    trace: List[Dict[str, Any]],
+    *,
+    window_points: int = DEFAULT_WINDOW_POINTS,
+) -> List[Dict[str, Any]]:
+    for item in reversed(trace):
+        if not isinstance(item, dict):
+            continue
+        if item.get("stage") != "agent_call":
+            continue
+        if item.get("tool_name") != "review_seasonal_reference":
+            continue
+
+        tool_arguments = item.get("tool_arguments", {})
+        if not isinstance(tool_arguments, dict):
+            break
+
+        span_sources: Dict[Tuple[int, int], Dict[str, Any]] = {}
+
+        final_spans = _resolve_review_final_spans(
+            tool_arguments.get("final_spans", []),
+            tool_arguments.get("span_decisions", []),
+            window_points=window_points,
+        )
+        raw_verdict_spans, _ = _normalize_predicted_spans_no_merge(
+            tool_arguments.get("raw_verdict_spans", []),
+            window_points=window_points,
+        )
+        suppressed_evidence_spans, _ = _normalize_predicted_spans_no_merge(
+            tool_arguments.get("suppressed_evidence_spans", []),
+            window_points=window_points,
+        )
+        decision_spans = _extract_reported_spans_from_decisions(
+            tool_arguments.get("span_decisions", []),
+            window_points=window_points,
+        )
+
+        for source_name, spans in [
+            ("final_spans", final_spans),
+            ("raw_verdict_spans", raw_verdict_spans),
+            ("suppressed_evidence_spans", suppressed_evidence_spans),
+            ("decision_spans", decision_spans),
+        ]:
+            for span in spans:
+                span_key = _span_key(span)
+                record = span_sources.setdefault(
+                    span_key,
+                    {"span": [int(span[0]), int(span[1])], "sources": []},
+                )
+                if source_name not in record["sources"]:
+                    record["sources"].append(source_name)
+
+        return list(span_sources.values())
+
+    return []
+
+
+def _build_final_turn_observed_run_hints(
+    trace: List[Dict[str, Any]],
+    observed_mask_window: np.ndarray,
+    *,
+    window_points: int = DEFAULT_WINDOW_POINTS,
+    min_run_points: int = WINDOW_GT_MIN_CONTIGUOUS_POINTS,
+) -> Dict[str, Any]:
+    observed_arr = np.asarray(observed_mask_window, dtype=np.int32).reshape(-1)
+    candidate_spans = _collect_final_turn_candidate_spans_from_trace(
+        trace,
+        window_points=window_points,
+    )
+
+    hints: List[Dict[str, Any]] = []
+    for candidate in candidate_spans:
+        span = candidate.get("span")
+        normalized_spans, _ = _normalize_predicted_spans_no_merge(
+            [span],
+            window_points=min(int(window_points), int(observed_arr.shape[0])),
+        )
+        if len(normalized_spans) != 1:
+            continue
+        left, right = normalized_spans[0]
+        span_mask = observed_arr[left : right + 1]
+        observed_points = int(np.sum(span_mask == 1))
+        unknown_points = int(np.sum(span_mask != 1))
+        longest_observed_run = _longest_true_run(span_mask == 1)
+        hints.append(
+            {
+                "span": [int(left), int(right)],
+                "sources": list(candidate.get("sources", [])),
+                "observed_points_in_span": observed_points,
+                "unknown_points_in_span": unknown_points,
+                "longest_observed_run_in_span": int(longest_observed_run),
+                "would_survive_observed_run_rule": bool(longest_observed_run >= int(min_run_points)),
+            }
+        )
+
+    return {
+        "min_observed_run_points": int(min_run_points),
+        "observed_run_viability": hints,
+    }
 
 
 def _span_key(span: List[int]) -> Tuple[int, int]:
@@ -1413,8 +1587,9 @@ class QwenMCPAgentRunner:
                                 "System Directive: You are now at the mandatory seasonal reference review phase. "
                                 "You MUST call 'review_seasonal_reference' exactly once before the final verdict. "
                                 "Pass your current result through final_spans, raw_verdict_spans, suppressed_evidence_spans, "
-                                "and span_decisions. Use the returned baseline window, reference quality, and comparison notes "
-                                "as contextual material before your final judgment."
+                                "and span_decisions. Use the returned baseline window values and minimal reference quality flags "
+                                "only to sanity-check existing detector fragments. Do not create, expand, or rescue spans from "
+                                "review output."
                             ),
                         }
                     )
@@ -1422,6 +1597,12 @@ class QwenMCPAgentRunner:
                     allowed_names = {"submit_final_verdict"}
                     current_tools = [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
                     print("   [Agent] ⚠️ Injecting final turn mandatory submission warning. All other tools masked.")
+                    observed_run_hints = _build_final_turn_observed_run_hints(
+                        run_log_trace,
+                        observed_mask_window,
+                        window_points=DEFAULT_WINDOW_POINTS,
+                        min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
+                    )
                     messages.append(
                         {
                             "role": "system",
@@ -1432,6 +1613,18 @@ class QwenMCPAgentRunner:
                                 "evidence_spans and anomalous_spans must use closed intervals [l, r]. If you reuse a detector event span, "
                                 "convert [start, end) into [start, end-1]. Your final verdict must include evidence_spans, anomalous_spans, "
                                 "and span_decisions."
+                            ),
+                        }
+                    )
+                    messages.append(
+                        {
+                            "role": "system",
+                            "content": (
+                                "Observed-run viability hints for currently reviewed candidate spans. "
+                                "Unknown points do not count toward observed support. "
+                                "A final span that would be erased by the observed-run rule is not a viable final report "
+                                "unless you instead choose a smaller still-anchored detector fragment that survives. "
+                                f"{json.dumps(observed_run_hints, ensure_ascii=False)}"
                             ),
                         }
                     )
@@ -1701,6 +1894,7 @@ class QwenMCPAgentRunner:
                 t_cost = round((time.perf_counter() - t0) * 1000.0, 3)
                 turn_trace["latency_ms"] = t_cost
                 compressed_result = _compress_payload(parsed_result)
+                llm_visible_result = _sanitize_tool_result_for_llm(func_name, parsed_result)
                 turn_trace["tool_result"] = compressed_result
                 turn_trace["error"] = error
                 run_log_trace.append(turn_trace)
@@ -1716,9 +1910,7 @@ class QwenMCPAgentRunner:
                         }
                     )
 
-                result_str = json.dumps(compressed_result, ensure_ascii=False)
-                if len(result_str) > 800:
-                    result_str = result_str[:600] + "... [Payload Too Long, Truncated by System]"
+                result_str = _serialize_tool_result_for_llm(func_name, llm_visible_result)
 
                 print(f"   [Agent] 🛠️ Tool '{func_name}' completed. Safe payload size: {len(result_str)} chars.")
                 messages.append(

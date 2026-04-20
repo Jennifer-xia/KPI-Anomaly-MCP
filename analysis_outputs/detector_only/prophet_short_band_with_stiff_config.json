@@ -1,0 +1,5 @@
+{
+  "short_band_enabled": true,
+  "short_band_support_z_threshold": 1.0,
+  "short_band_dominant_support_z_threshold": 0.9
+}

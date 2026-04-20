@@ -63,15 +63,15 @@ class MatrixProfileConfig(BaseModel):
         description="Subsequence window size used by the matrix-profile detector."
     )
     max_discords: int = Field(
-        default=1,
-        ge=1,
-        le=1,
-        description="Fixed maximum number of compact discord subsequences returned from the current window."
+        default=2,
+        ge=2,
+        le=2,
+        description="Fixed maximum number of compact discord clusters returned from the current window."
     )
     score_threshold: float = Field(
-        default=2.5,
-        ge=2.5,
-        le=2.5,
+        default=2.0,
+        ge=2.0,
+        le=2.0,
         description="Fixed robust discord-score threshold for the subsequence anomaly detector."
     )
     min_event_points: int = Field(
@@ -81,9 +81,9 @@ class MatrixProfileConfig(BaseModel):
         description="Minimum subsequence length required for a detector-backed anomaly span."
     )
     max_event_span_points: int = Field(
-        default=12,
-        ge=12,
-        le=12,
+        default=16,
+        ge=16,
+        le=16,
         description="Fixed maximum compact event span length returned by this detector."
     )
     exclusion_zone_ratio: float = Field(
@@ -348,7 +348,7 @@ def detect_zscore(
         config: Detector configuration for fixed robust z-score thresholds.
     Returns:
         DetectionResultBase-compatible JSON. `events` contains detector-backed anomaly fragments in half-open
-        index form `[start, end)`, `top_point` is the most salient point, and `details` contains detector diagnostics.
+        index form `[start, end)`. Treat those `events` as the detector's formal anomaly fragments.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -376,7 +376,7 @@ def detect_mean_shift(
         config: Detector configuration for sustained drift sensitivity.
     Returns:
         DetectionResultBase-compatible JSON. `events` contains detector-backed anomaly fragments in half-open
-        index form `[start, end)`, `top_point` is the most salient point, and `details` contains detector diagnostics.
+        index form `[start, end)`. Treat those `events` as the detector's formal anomaly fragments.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -404,7 +404,7 @@ def detect_matrix_profile(
         config: Detector configuration for subsequence window size and discord controls.
     Returns:
         DetectionResultBase-compatible JSON. `events` contains detector-backed anomaly fragments in half-open
-        index form `[start, end)`, `top_point` is the most salient point, and `details` contains detector diagnostics.
+        index form `[start, end)`. Treat those `events` as the detector's formal anomaly fragments.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -433,7 +433,7 @@ def detect_ruptures(
         config: Detector configuration for robust change-score thresholds and segmentation controls.
     Returns:
         DetectionResultBase-compatible JSON. `events` contains detector-backed anomaly fragments in half-open
-        index form `[start, end)`, `top_point` is the most salient point, and `details` contains detector diagnostics.
+        index form `[start, end)`. Treat those `events` as the detector's formal anomaly fragments.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(
@@ -462,7 +462,7 @@ def detect_prophet(
         config: Detector configuration for Prophet residual thresholds and changepoint sensitivity.
     Returns:
         DetectionResultBase-compatible JSON. `events` contains detector-backed anomaly fragments in half-open
-        index form `[start, end)`, `top_point` is the most salient point, and `details` contains detector diagnostics.
+        index form `[start, end)`. Treat those `events` as the detector's formal anomaly fragments.
     """
     cfg_dict = config.model_dump(exclude_unset=True) if config else {}
     out = _call_adaptively(

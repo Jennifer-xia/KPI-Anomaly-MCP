@@ -1,0 +1,176 @@
+{
+  "day_overlays": [
+    {
+      "kpi_id": "02e99bd4f6cfb33f",
+      "date": "2017-05-12",
+      "reference_date": "2017-05-10",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\02e99bd4f6cfb33f_2017-05-12_vs_2017-05-10.png"
+    },
+    {
+      "kpi_id": "18fbb1d5a5dc099d",
+      "date": "2017-05-09",
+      "reference_date": "2017-05-07",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\18fbb1d5a5dc099d_2017-05-09_vs_2017-05-07.png"
+    },
+    {
+      "kpi_id": "1c35dbf57f55f5e4",
+      "date": "2017-06-28",
+      "reference_date": "2017-06-24",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\1c35dbf57f55f5e4_2017-06-28_vs_2017-06-24.png"
+    },
+    {
+      "kpi_id": "40e25005ff8992bd",
+      "date": "2017-07-26",
+      "reference_date": "2017-07-24",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\40e25005ff8992bd_2017-07-26_vs_2017-07-24.png"
+    },
+    {
+      "kpi_id": "71595dd7171f4540",
+      "date": "2017-05-23",
+      "reference_date": "2017-05-21",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\71595dd7171f4540_2017-05-23_vs_2017-05-21.png"
+    },
+    {
+      "kpi_id": "7c189dd36f048a6c",
+      "date": "2017-04-14",
+      "reference_date": "2017-04-12",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\7c189dd36f048a6c_2017-04-14_vs_2017-04-12.png"
+    },
+    {
+      "kpi_id": "88cf3a776ba00e7c",
+      "date": "2017-04-26",
+      "reference_date": "2017-04-29",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\88cf3a776ba00e7c_2017-04-26_vs_2017-04-29.png"
+    },
+    {
+      "kpi_id": "8bef9af9a922e0b3",
+      "date": "2017-05-23",
+      "reference_date": "2017-05-21",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\8bef9af9a922e0b3_2017-05-23_vs_2017-05-21.png"
+    },
+    {
+      "kpi_id": "8c892e5525f3e491",
+      "date": "2017-04-05",
+      "reference_date": "2017-04-04",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\8c892e5525f3e491_2017-04-05_vs_2017-04-04.png"
+    },
+    {
+      "kpi_id": "9bd90500bfd11edb",
+      "date": "2017-05-04",
+      "reference_date": "2017-05-02",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\9bd90500bfd11edb_2017-05-04_vs_2017-05-02.png"
+    },
+    {
+      "kpi_id": "a40b1df87e3f1c87",
+      "date": "2017-05-11",
+      "reference_date": "2017-05-06",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\a40b1df87e3f1c87_2017-05-11_vs_2017-05-06.png"
+    },
+    {
+      "kpi_id": "a5bf5d65261d859a",
+      "date": "2017-05-10",
+      "reference_date": "2017-05-08",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\a5bf5d65261d859a_2017-05-10_vs_2017-05-08.png"
+    },
+    {
+      "kpi_id": "affb01ca2b4f0b45",
+      "date": "2017-05-23",
+      "reference_date": "2017-05-21",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\affb01ca2b4f0b45_2017-05-23_vs_2017-05-21.png"
+    },
+    {
+      "kpi_id": "cff6d3c01e6a6bfa",
+      "date": "2017-05-23",
+      "reference_date": "2017-05-21",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\cff6d3c01e6a6bfa_2017-05-23_vs_2017-05-21.png"
+    },
+    {
+      "kpi_id": "da403e4e3f87c9e0",
+      "date": "2017-07-08",
+      "reference_date": "2017-07-07",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\da403e4e3f87c9e0_2017-07-08_vs_2017-07-07.png"
+    },
+    {
+      "kpi_id": "e0770391decc44ce",
+      "date": "2017-04-05",
+      "reference_date": "2017-04-04",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\e0770391decc44ce_2017-04-05_vs_2017-04-04.png"
+    },
+    {
+      "kpi_id": "9ee5879409dccef9",
+      "date": "2017-05-19",
+      "reference_date": "2017-05-22",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\9ee5879409dccef9_2017-05-19_vs_2017-05-22.png"
+    },
+    {
+      "kpi_id": "09513ae3e75778a3",
+      "date": "2017-07-06",
+      "reference_date": "2017-07-09",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\09513ae3e75778a3_2017-07-06_vs_2017-07-09.png"
+    },
+    {
+      "kpi_id": "c58bfcbacb2822d1",
+      "date": "2017-07-17",
+      "reference_date": "2017-06-01",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\day_overlays\\c58bfcbacb2822d1_2017-07-17_vs_2017-06-01.png"
+    }
+  ],
+  "window_zooms": [
+    {
+      "kpi_id": "02e99bd4f6cfb33f",
+      "date": "2017-05-12",
+      "window_idx": 7,
+      "reference_date": "2017-05-10",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\window_zooms\\02e99bd4f6cfb33f_2017-05-12_w07.png"
+    },
+    {
+      "kpi_id": "02e99bd4f6cfb33f",
+      "date": "2017-05-12",
+      "window_idx": 8,
+      "reference_date": "2017-05-10",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\window_zooms\\02e99bd4f6cfb33f_2017-05-12_w08.png"
+    },
+    {
+      "kpi_id": "1c35dbf57f55f5e4",
+      "date": "2017-06-28",
+      "window_idx": 10,
+      "reference_date": "2017-06-24",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\window_zooms\\1c35dbf57f55f5e4_2017-06-28_w10.png"
+    },
+    {
+      "kpi_id": "09513ae3e75778a3",
+      "date": "2017-07-15",
+      "window_idx": 7,
+      "reference_date": "2017-07-13",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\window_zooms\\09513ae3e75778a3_2017-07-15_w07.png"
+    },
+    {
+      "kpi_id": "c58bfcbacb2822d1",
+      "date": "2017-07-04",
+      "window_idx": 1,
+      "reference_date": "2017-07-02",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\window_zooms\\c58bfcbacb2822d1_2017-07-04_w01.png"
+    },
+    {
+      "kpi_id": "e0770391decc44ce",
+      "date": "2017-04-05",
+      "window_idx": 0,
+      "reference_date": "2017-04-04",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\window_zooms\\e0770391decc44ce_2017-04-05_w00.png"
+    },
+    {
+      "kpi_id": "a5bf5d65261d859a",
+      "date": "2017-05-10",
+      "window_idx": 8,
+      "reference_date": "2017-05-08",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\window_zooms\\a5bf5d65261d859a_2017-05-10_w08.png"
+    },
+    {
+      "kpi_id": "8bef9af9a922e0b3",
+      "date": "2017-05-23",
+      "window_idx": 9,
+      "reference_date": "2017-05-21",
+      "path": "D:\\AIOps\\mcp\\mcp-servers\\analysis_outputs\\baseline_review_diagnostics\\window_zooms\\8bef9af9a922e0b3_2017-05-23_w09.png"
+    }
+  ]
+}
