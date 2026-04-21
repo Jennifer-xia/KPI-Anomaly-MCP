@@ -1599,7 +1599,7 @@ class QwenMCPAgentRunner:
                     print("   [Agent] ⚠️ Injecting final turn mandatory submission warning. All other tools masked.")
                     observed_run_hints = _build_final_turn_observed_run_hints(
                         run_log_trace,
-                        observed_mask_window,
+                        raw_observed_mask_window,
                         window_points=DEFAULT_WINDOW_POINTS,
                         min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
                     )
