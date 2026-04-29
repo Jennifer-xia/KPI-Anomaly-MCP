@@ -13,9 +13,18 @@ import numpy as np
 from mcp_server.eval.kpi2018_metrics import (
     apply_observed_run_rule,
     compute_metrics,
-    compute_standard_kpi2018_bundles,
     new_confusion_summary,
     spans_to_binary,
+)
+from mcp_server.eval.primary_eval_policy import (
+    EVAL_MODES,
+    LEFT_EVAL_METRIC_NAME,
+    LEFT_EVAL_MODE,
+    PRIMARY_EVAL_METRIC_NAME,
+    PRIMARY_EVAL_MODE,
+    build_eval_summary,
+    compute_primary_eval_bundles,
+    new_eval_confusion_map,
 )
 from mcp_server.tools.detection.matrix_profile import detect_matrix_profile
 from mcp_server.tools.detection.mean_shift import detect_mean_shift
@@ -30,7 +39,6 @@ DEFAULT_KPI_INTERVAL_SEC = 60
 DEFAULT_KPI_DAY_POINTS = 1440
 DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC = float(os.getenv("KPI_PRE_RESAMPLE_MAX_GAP_SEC", "300"))
 DEFAULT_KPI_SEVERE_GAP_MIN_POINTS = int(os.getenv("KPI_SEVERE_GAP_MIN_POINTS", "60"))
-DEFAULT_KPI_PA_DELAY_POINTS = int(os.getenv("KPI_PA_DELAY_POINTS", "7"))
 WINDOW_GT_MIN_CONTIGUOUS_POINTS = 3
 
 DEFAULT_KPI_CASES: Dict[str, str] = {
@@ -98,24 +106,6 @@ DETECTOR_CALLABLES: Dict[str, Any] = {
     "detect_ruptures": detect_ruptures,
     "detect_prophet": detect_prophet,
 }
-
-EVAL_MODES: Tuple[str, ...] = ("point", "canonical_pa", "canonical_pa_delay")
-
-
-def _new_eval_confusion_map() -> Dict[str, Dict[str, int]]:
-    return {mode: new_confusion_summary() for mode in EVAL_MODES}
-
-
-def _build_eval_summary(confusions_by_mode: Dict[str, Dict[str, int]]) -> Dict[str, Any]:
-    summary: Dict[str, Any] = {}
-    for mode in EVAL_MODES:
-        confusion = dict(confusions_by_mode.get(mode, new_confusion_summary()))
-        summary[mode] = {
-            "point_confusion_summary": confusion,
-            "point_metrics": compute_metrics(confusion),
-        }
-    return summary
-
 
 def _load_single_kpi_day_csv(csv_path: Path) -> Dict[str, Any]:
     rows: List[Dict[str, str]] = []
@@ -280,11 +270,10 @@ def evaluate_detector_ready_window(
         np.asarray(observed_mask_window, dtype=np.int32),
         min_run_points=WINDOW_GT_MIN_CONTIGUOUS_POINTS,
     )
-    evaluation = compute_standard_kpi2018_bundles(
+    evaluation = compute_primary_eval_bundles(
         pred_labels_dense=pred_window,
         gt_labels_dense=np.asarray(gt_label_window, dtype=np.int32),
         eval_mask_dense=np.asarray(observed_mask_window, dtype=np.int32),
-        delay_points=DEFAULT_KPI_PA_DELAY_POINTS,
     )
     return {
         "detector_output": result,
@@ -318,7 +307,7 @@ def evaluate_day_with_detector(
 
     windows_results: List[Dict[str, Any]] = []
     aggregate_confusion = new_confusion_summary()
-    aggregate_confusion_by_mode = _new_eval_confusion_map()
+    aggregate_confusion_by_mode = new_eval_confusion_map()
 
     for window_idx in range(DEFAULT_KPI_DAY_POINTS // 120):
         start = window_idx * 120
@@ -367,7 +356,7 @@ def evaluate_day_with_detector(
                 gt_label_window=gt_label_window,
                 detector_config=detector_config,
             )
-            primary_bundle = detector_eval["evaluation"]["bundles"]["canonical_pa"]
+            primary_bundle = detector_eval["evaluation"]["bundles"][PRIMARY_EVAL_MODE]
             confusion = primary_bundle["point_confusion_summary"]
             for key in ["tp", "fp", "fn", "tn", "ignored_unknown"]:
                 aggregate_confusion[key] += int(confusion.get(key, 0))
@@ -408,8 +397,9 @@ def evaluate_day_with_detector(
             status: int(sum(1 for item in windows_results if item["eval_status"] == status))
             for status in sorted(set(item["eval_status"] for item in windows_results))
         },
-        "primary_eval_mode": "canonical_pa",
-        "evaluation_summary": _build_eval_summary(aggregate_confusion_by_mode),
+        "primary_eval_mode": PRIMARY_EVAL_MODE,
+        "primary_metric_name": PRIMARY_EVAL_METRIC_NAME,
+        "evaluation_summary": build_eval_summary(aggregate_confusion_by_mode),
         "primary_point_confusion_summary": aggregate_confusion,
         "primary_metrics": compute_metrics(aggregate_confusion),
         "windows_results": windows_results,
@@ -432,7 +422,7 @@ def _run_cases(
 ) -> Dict[str, Any]:
     per_case: List[Dict[str, Any]] = []
     aggregate_confusion = new_confusion_summary()
-    aggregate_confusion_by_mode = _new_eval_confusion_map()
+    aggregate_confusion_by_mode = new_eval_confusion_map()
 
     for kpi_id, date_str in cases:
         csv_path = (kpi_root / kpi_id / f"{date_str}.csv").resolve()
@@ -455,8 +445,9 @@ def _run_cases(
         "detector_name": detector_name,
         "detector_config": dict(detector_config or {}),
         "cases": [{"kpi_id": k, "date": d} for k, d in cases],
-        "primary_eval_mode": "canonical_pa",
-        "evaluation_summary": _build_eval_summary(aggregate_confusion_by_mode),
+        "primary_eval_mode": PRIMARY_EVAL_MODE,
+        "primary_metric_name": PRIMARY_EVAL_METRIC_NAME,
+        "evaluation_summary": build_eval_summary(aggregate_confusion_by_mode),
         "primary_point_confusion_summary": aggregate_confusion,
         "primary_metrics": compute_metrics(aggregate_confusion),
         "per_case": per_case,
@@ -500,7 +491,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print(f"Detector: {results['detector_name']}")
     print(f"Cases: {len(results['per_case'])}")
-    print(f"Primary metrics (canonical_pa): {results['primary_metrics']}")
+    print(f"Primary metrics ({PRIMARY_EVAL_METRIC_NAME}): {results['primary_metrics']}")
     evaluation_summary = dict(results.get("evaluation_summary") or {})
     for mode in EVAL_MODES:
         mode_metrics = dict(((evaluation_summary.get(mode) or {}).get("point_metrics")) or {})
@@ -508,11 +499,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for item in results["per_case"]:
         case_eval_summary = dict(item.get("evaluation_summary") or {})
         point_metrics = dict(((case_eval_summary.get("point") or {}).get("point_metrics")) or {})
-        pa_metrics = dict(((case_eval_summary.get("canonical_pa") or {}).get("point_metrics")) or {})
-        delay_metrics = dict(((case_eval_summary.get("canonical_pa_delay") or {}).get("point_metrics")) or {})
+        primary_metrics = dict(((case_eval_summary.get(PRIMARY_EVAL_MODE) or {}).get("point_metrics")) or {})
+        left_metrics = dict(((case_eval_summary.get(LEFT_EVAL_MODE) or {}).get("point_metrics")) or {})
         print(
             f"- {item['kpi_id']} {item['date']} | "
-            f"point={point_metrics} | pa={pa_metrics} | delay7={delay_metrics} | "
+            f"point={point_metrics} | {PRIMARY_EVAL_METRIC_NAME}={primary_metrics} | "
+            f"{LEFT_EVAL_METRIC_NAME}={left_metrics} | "
             f"window_status_counts={item['window_status_counts']}"
         )
     return 0

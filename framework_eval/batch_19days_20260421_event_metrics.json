@@ -1,0 +1,4524 @@
+{
+  "log_dir": "D:\\AIOps\\mcp\\logs\\batch_19days_20260421",
+  "num_runs": 19,
+  "metric_symmetric_tolerance": {
+    "name": "event_f1_symmetric_tolerance",
+    "academic_inspiration": "Range/event-based anomaly evaluation and anomaly-window matching; implemented here as a fixed +/-5 point tolerance around each GT event.",
+    "tolerance_points": 5,
+    "overall_confusion": {
+      "tp_events": 25,
+      "fp_events": 141,
+      "fn_events": 8
+    },
+    "overall_metrics": {
+      "precision": 0.150602,
+      "recall": 0.757576,
+      "f1": 0.251256
+    }
+  },
+  "metric_causal_delay": {
+    "name": "event_f1_causal_delay",
+    "academic_inspiration": "Delay-aware event detection; implemented here as a causal post-onset window of 5 points, with no credit for early detections before onset.",
+    "allowed_delay_points": 5,
+    "overall_confusion": {
+      "tp_events": 17,
+      "fp_events": 149,
+      "fn_events": 16
+    },
+    "overall_metrics": {
+      "precision": 0.10241,
+      "recall": 0.515152,
+      "f1": 0.170854
+    }
+  },
+  "per_run": [
+    {
+      "kpi_id": "02e99bd4f6cfb33f",
+      "date": "2017-05-12",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            922,
+            1107
+          ]
+        ],
+        "pred_events": [
+          [
+            1042,
+            1044
+          ],
+          [
+            1048,
+            1052
+          ],
+          [
+            1056,
+            1061
+          ],
+          [
+            1081,
+            1086
+          ],
+          [
+            1088,
+            1101
+          ],
+          [
+            1103,
+            1113
+          ],
+          [
+            1258,
+            1260
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              922,
+              1107
+            ],
+            "pred_event": [
+              1042,
+              1044
+            ],
+            "match_window": [
+              917,
+              1112
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            1048,
+            1052
+          ],
+          [
+            1056,
+            1061
+          ],
+          [
+            1081,
+            1086
+          ],
+          [
+            1088,
+            1101
+          ],
+          [
+            1103,
+            1113
+          ],
+          [
+            1258,
+            1260
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 6,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.142857,
+          "recall": 1.0,
+          "f1": 0.25
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            922,
+            1107
+          ]
+        ],
+        "pred_events": [
+          [
+            1042,
+            1044
+          ],
+          [
+            1048,
+            1052
+          ],
+          [
+            1056,
+            1061
+          ],
+          [
+            1081,
+            1086
+          ],
+          [
+            1088,
+            1101
+          ],
+          [
+            1103,
+            1113
+          ],
+          [
+            1258,
+            1260
+          ]
+        ],
+        "matches": [],
+        "unmatched_gt_events": [
+          [
+            922,
+            1107
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            1042,
+            1044
+          ],
+          [
+            1048,
+            1052
+          ],
+          [
+            1056,
+            1061
+          ],
+          [
+            1081,
+            1086
+          ],
+          [
+            1088,
+            1101
+          ],
+          [
+            1103,
+            1113
+          ],
+          [
+            1258,
+            1260
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 0,
+          "fp_events": 7,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      }
+    },
+    {
+      "kpi_id": "09513ae3e75778a3",
+      "date": "2017-07-06",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            872,
+            875
+          ]
+        ],
+        "pred_events": [
+          [
+            873,
+            876
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              872,
+              875
+            ],
+            "pred_event": [
+              873,
+              876
+            ],
+            "match_window": [
+              867,
+              880
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 0,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            872,
+            875
+          ]
+        ],
+        "pred_events": [
+          [
+            873,
+            876
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              872,
+              875
+            ],
+            "pred_event": [
+              873,
+              876
+            ],
+            "delay_window": [
+              872,
+              877
+            ],
+            "detection_delay_points": 1
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 0,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      }
+    },
+    {
+      "kpi_id": "18fbb1d5a5dc099d",
+      "date": "2017-05-09",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            270,
+            272
+          ],
+          [
+            789,
+            906
+          ]
+        ],
+        "pred_events": [
+          [
+            790,
+            792
+          ],
+          [
+            808,
+            810
+          ],
+          [
+            830,
+            832
+          ],
+          [
+            858,
+            860
+          ],
+          [
+            889,
+            891
+          ],
+          [
+            902,
+            906
+          ],
+          [
+            950,
+            955
+          ],
+          [
+            1088,
+            1090
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              789,
+              906
+            ],
+            "pred_event": [
+              790,
+              792
+            ],
+            "match_window": [
+              784,
+              911
+            ]
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            270,
+            272
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            808,
+            810
+          ],
+          [
+            830,
+            832
+          ],
+          [
+            858,
+            860
+          ],
+          [
+            889,
+            891
+          ],
+          [
+            902,
+            906
+          ],
+          [
+            950,
+            955
+          ],
+          [
+            1088,
+            1090
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 7,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.125,
+          "recall": 0.5,
+          "f1": 0.2
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            270,
+            272
+          ],
+          [
+            789,
+            906
+          ]
+        ],
+        "pred_events": [
+          [
+            790,
+            792
+          ],
+          [
+            808,
+            810
+          ],
+          [
+            830,
+            832
+          ],
+          [
+            858,
+            860
+          ],
+          [
+            889,
+            891
+          ],
+          [
+            902,
+            906
+          ],
+          [
+            950,
+            955
+          ],
+          [
+            1088,
+            1090
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              789,
+              906
+            ],
+            "pred_event": [
+              790,
+              792
+            ],
+            "delay_window": [
+              789,
+              794
+            ],
+            "detection_delay_points": 1
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            270,
+            272
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            808,
+            810
+          ],
+          [
+            830,
+            832
+          ],
+          [
+            858,
+            860
+          ],
+          [
+            889,
+            891
+          ],
+          [
+            902,
+            906
+          ],
+          [
+            950,
+            955
+          ],
+          [
+            1088,
+            1090
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 7,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.125,
+          "recall": 0.5,
+          "f1": 0.2
+        }
+      }
+    },
+    {
+      "kpi_id": "1c35dbf57f55f5e4",
+      "date": "2017-06-28",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            918,
+            922
+          ],
+          [
+            1164,
+            1439
+          ]
+        ],
+        "pred_events": [
+          [
+            310,
+            314
+          ],
+          [
+            919,
+            923
+          ],
+          [
+            1175,
+            1177
+          ],
+          [
+            1396,
+            1407
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              918,
+              922
+            ],
+            "pred_event": [
+              919,
+              923
+            ],
+            "match_window": [
+              913,
+              927
+            ]
+          },
+          {
+            "gt_event": [
+              1164,
+              1439
+            ],
+            "pred_event": [
+              1175,
+              1177
+            ],
+            "match_window": [
+              1159,
+              1439
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            310,
+            314
+          ],
+          [
+            1396,
+            1407
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 2,
+          "fp_events": 2,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.666667
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            918,
+            922
+          ],
+          [
+            1164,
+            1439
+          ]
+        ],
+        "pred_events": [
+          [
+            310,
+            314
+          ],
+          [
+            919,
+            923
+          ],
+          [
+            1175,
+            1177
+          ],
+          [
+            1396,
+            1407
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              918,
+              922
+            ],
+            "pred_event": [
+              919,
+              923
+            ],
+            "delay_window": [
+              918,
+              923
+            ],
+            "detection_delay_points": 1
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            1164,
+            1439
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            310,
+            314
+          ],
+          [
+            1175,
+            1177
+          ],
+          [
+            1396,
+            1407
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 3,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.25,
+          "recall": 0.5,
+          "f1": 0.333333
+        }
+      }
+    },
+    {
+      "kpi_id": "40e25005ff8992bd",
+      "date": "2017-07-26",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            480,
+            514
+          ],
+          [
+            1115,
+            1117
+          ]
+        ],
+        "pred_events": [
+          [
+            10,
+            12
+          ],
+          [
+            1034,
+            1036
+          ],
+          [
+            1116,
+            1118
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              1115,
+              1117
+            ],
+            "pred_event": [
+              1116,
+              1118
+            ],
+            "match_window": [
+              1110,
+              1122
+            ]
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            480,
+            514
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            10,
+            12
+          ],
+          [
+            1034,
+            1036
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 2,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.333333,
+          "recall": 0.5,
+          "f1": 0.4
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            480,
+            514
+          ],
+          [
+            1115,
+            1117
+          ]
+        ],
+        "pred_events": [
+          [
+            10,
+            12
+          ],
+          [
+            1034,
+            1036
+          ],
+          [
+            1116,
+            1118
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              1115,
+              1117
+            ],
+            "pred_event": [
+              1116,
+              1118
+            ],
+            "delay_window": [
+              1115,
+              1120
+            ],
+            "detection_delay_points": 1
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            480,
+            514
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            10,
+            12
+          ],
+          [
+            1034,
+            1036
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 2,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.333333,
+          "recall": 0.5,
+          "f1": 0.4
+        }
+      }
+    },
+    {
+      "kpi_id": "71595dd7171f4540",
+      "date": "2017-05-23",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            329,
+            422
+          ],
+          [
+            1108,
+            1111
+          ]
+        ],
+        "pred_events": [
+          [
+            322,
+            327
+          ],
+          [
+            329,
+            337
+          ],
+          [
+            1100,
+            1103
+          ],
+          [
+            1109,
+            1113
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              329,
+              422
+            ],
+            "pred_event": [
+              322,
+              327
+            ],
+            "match_window": [
+              324,
+              427
+            ]
+          },
+          {
+            "gt_event": [
+              1108,
+              1111
+            ],
+            "pred_event": [
+              1100,
+              1103
+            ],
+            "match_window": [
+              1103,
+              1116
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            329,
+            337
+          ],
+          [
+            1109,
+            1113
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 2,
+          "fp_events": 2,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.666667
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            329,
+            422
+          ],
+          [
+            1108,
+            1111
+          ]
+        ],
+        "pred_events": [
+          [
+            322,
+            327
+          ],
+          [
+            329,
+            337
+          ],
+          [
+            1100,
+            1103
+          ],
+          [
+            1109,
+            1113
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              329,
+              422
+            ],
+            "pred_event": [
+              329,
+              337
+            ],
+            "delay_window": [
+              329,
+              334
+            ],
+            "detection_delay_points": 0
+          },
+          {
+            "gt_event": [
+              1108,
+              1111
+            ],
+            "pred_event": [
+              1109,
+              1113
+            ],
+            "delay_window": [
+              1108,
+              1113
+            ],
+            "detection_delay_points": 1
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            322,
+            327
+          ],
+          [
+            1100,
+            1103
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 2,
+          "fp_events": 2,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.666667
+        }
+      }
+    },
+    {
+      "kpi_id": "7c189dd36f048a6c",
+      "date": "2017-04-14",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            300,
+            394
+          ]
+        ],
+        "pred_events": [
+          [
+            301,
+            306
+          ],
+          [
+            547,
+            552
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              300,
+              394
+            ],
+            "pred_event": [
+              301,
+              306
+            ],
+            "match_window": [
+              295,
+              399
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            547,
+            552
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 1,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.666667
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            300,
+            394
+          ]
+        ],
+        "pred_events": [
+          [
+            301,
+            306
+          ],
+          [
+            547,
+            552
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              300,
+              394
+            ],
+            "pred_event": [
+              301,
+              306
+            ],
+            "delay_window": [
+              300,
+              305
+            ],
+            "detection_delay_points": 1
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            547,
+            552
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 1,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.666667
+        }
+      }
+    },
+    {
+      "kpi_id": "88cf3a776ba00e7c",
+      "date": "2017-04-26",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            833,
+            846
+          ],
+          [
+            1253,
+            1305
+          ]
+        ],
+        "pred_events": [
+          [
+            562,
+            566
+          ],
+          [
+            829,
+            842
+          ],
+          [
+            1019,
+            1026
+          ],
+          [
+            1187,
+            1189
+          ],
+          [
+            1299,
+            1303
+          ],
+          [
+            1311,
+            1316
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              833,
+              846
+            ],
+            "pred_event": [
+              829,
+              842
+            ],
+            "match_window": [
+              828,
+              851
+            ]
+          },
+          {
+            "gt_event": [
+              1253,
+              1305
+            ],
+            "pred_event": [
+              1299,
+              1303
+            ],
+            "match_window": [
+              1248,
+              1310
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            562,
+            566
+          ],
+          [
+            1019,
+            1026
+          ],
+          [
+            1187,
+            1189
+          ],
+          [
+            1311,
+            1316
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 2,
+          "fp_events": 4,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.333333,
+          "recall": 1.0,
+          "f1": 0.5
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            833,
+            846
+          ],
+          [
+            1253,
+            1305
+          ]
+        ],
+        "pred_events": [
+          [
+            562,
+            566
+          ],
+          [
+            829,
+            842
+          ],
+          [
+            1019,
+            1026
+          ],
+          [
+            1187,
+            1189
+          ],
+          [
+            1299,
+            1303
+          ],
+          [
+            1311,
+            1316
+          ]
+        ],
+        "matches": [],
+        "unmatched_gt_events": [
+          [
+            833,
+            846
+          ],
+          [
+            1253,
+            1305
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            562,
+            566
+          ],
+          [
+            829,
+            842
+          ],
+          [
+            1019,
+            1026
+          ],
+          [
+            1187,
+            1189
+          ],
+          [
+            1299,
+            1303
+          ],
+          [
+            1311,
+            1316
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 0,
+          "fp_events": 6,
+          "fn_events": 2
+        },
+        "event_metrics": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      }
+    },
+    {
+      "kpi_id": "8bef9af9a922e0b3",
+      "date": "2017-05-23",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            309,
+            318
+          ],
+          [
+            320,
+            374
+          ],
+          [
+            1146,
+            1148
+          ]
+        ],
+        "pred_events": [
+          [
+            46,
+            51
+          ],
+          [
+            320,
+            324
+          ],
+          [
+            657,
+            659
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              309,
+              318
+            ],
+            "pred_event": [
+              320,
+              324
+            ],
+            "match_window": [
+              304,
+              323
+            ]
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            320,
+            374
+          ],
+          [
+            1146,
+            1148
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            46,
+            51
+          ],
+          [
+            657,
+            659
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 2,
+          "fn_events": 2
+        },
+        "event_metrics": {
+          "precision": 0.333333,
+          "recall": 0.333333,
+          "f1": 0.333333
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            309,
+            318
+          ],
+          [
+            320,
+            374
+          ],
+          [
+            1146,
+            1148
+          ]
+        ],
+        "pred_events": [
+          [
+            46,
+            51
+          ],
+          [
+            320,
+            324
+          ],
+          [
+            657,
+            659
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              320,
+              374
+            ],
+            "pred_event": [
+              320,
+              324
+            ],
+            "delay_window": [
+              320,
+              325
+            ],
+            "detection_delay_points": 0
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            309,
+            318
+          ],
+          [
+            1146,
+            1148
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            46,
+            51
+          ],
+          [
+            657,
+            659
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 2,
+          "fn_events": 2
+        },
+        "event_metrics": {
+          "precision": 0.333333,
+          "recall": 0.333333,
+          "f1": 0.333333
+        }
+      }
+    },
+    {
+      "kpi_id": "8c892e5525f3e491",
+      "date": "2017-04-05",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            1082,
+            1145
+          ]
+        ],
+        "pred_events": [
+          [
+            366,
+            368
+          ],
+          [
+            542,
+            546
+          ],
+          [
+            572,
+            575
+          ],
+          [
+            602,
+            604
+          ],
+          [
+            632,
+            635
+          ],
+          [
+            662,
+            666
+          ],
+          [
+            692,
+            695
+          ],
+          [
+            722,
+            724
+          ],
+          [
+            752,
+            755
+          ],
+          [
+            782,
+            785
+          ],
+          [
+            812,
+            815
+          ],
+          [
+            842,
+            845
+          ],
+          [
+            872,
+            875
+          ],
+          [
+            900,
+            905
+          ],
+          [
+            932,
+            934
+          ],
+          [
+            962,
+            965
+          ],
+          [
+            992,
+            994
+          ],
+          [
+            1022,
+            1025
+          ],
+          [
+            1052,
+            1054
+          ],
+          [
+            1063,
+            1066
+          ],
+          [
+            1070,
+            1079
+          ],
+          [
+            1142,
+            1144
+          ],
+          [
+            1203,
+            1205
+          ],
+          [
+            1232,
+            1234
+          ],
+          [
+            1262,
+            1265
+          ],
+          [
+            1292,
+            1295
+          ],
+          [
+            1322,
+            1325
+          ],
+          [
+            1352,
+            1355
+          ],
+          [
+            1381,
+            1383
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              1082,
+              1145
+            ],
+            "pred_event": [
+              1070,
+              1079
+            ],
+            "match_window": [
+              1077,
+              1150
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            366,
+            368
+          ],
+          [
+            542,
+            546
+          ],
+          [
+            572,
+            575
+          ],
+          [
+            602,
+            604
+          ],
+          [
+            632,
+            635
+          ],
+          [
+            662,
+            666
+          ],
+          [
+            692,
+            695
+          ],
+          [
+            722,
+            724
+          ],
+          [
+            752,
+            755
+          ],
+          [
+            782,
+            785
+          ],
+          [
+            812,
+            815
+          ],
+          [
+            842,
+            845
+          ],
+          [
+            872,
+            875
+          ],
+          [
+            900,
+            905
+          ],
+          [
+            932,
+            934
+          ],
+          [
+            962,
+            965
+          ],
+          [
+            992,
+            994
+          ],
+          [
+            1022,
+            1025
+          ],
+          [
+            1052,
+            1054
+          ],
+          [
+            1063,
+            1066
+          ],
+          [
+            1142,
+            1144
+          ],
+          [
+            1203,
+            1205
+          ],
+          [
+            1232,
+            1234
+          ],
+          [
+            1262,
+            1265
+          ],
+          [
+            1292,
+            1295
+          ],
+          [
+            1322,
+            1325
+          ],
+          [
+            1352,
+            1355
+          ],
+          [
+            1381,
+            1383
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 29,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.033333,
+          "recall": 1.0,
+          "f1": 0.064516
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            1082,
+            1145
+          ]
+        ],
+        "pred_events": [
+          [
+            366,
+            368
+          ],
+          [
+            542,
+            546
+          ],
+          [
+            572,
+            575
+          ],
+          [
+            602,
+            604
+          ],
+          [
+            632,
+            635
+          ],
+          [
+            662,
+            666
+          ],
+          [
+            692,
+            695
+          ],
+          [
+            722,
+            724
+          ],
+          [
+            752,
+            755
+          ],
+          [
+            782,
+            785
+          ],
+          [
+            812,
+            815
+          ],
+          [
+            842,
+            845
+          ],
+          [
+            872,
+            875
+          ],
+          [
+            900,
+            905
+          ],
+          [
+            932,
+            934
+          ],
+          [
+            962,
+            965
+          ],
+          [
+            992,
+            994
+          ],
+          [
+            1022,
+            1025
+          ],
+          [
+            1052,
+            1054
+          ],
+          [
+            1063,
+            1066
+          ],
+          [
+            1070,
+            1079
+          ],
+          [
+            1142,
+            1144
+          ],
+          [
+            1203,
+            1205
+          ],
+          [
+            1232,
+            1234
+          ],
+          [
+            1262,
+            1265
+          ],
+          [
+            1292,
+            1295
+          ],
+          [
+            1322,
+            1325
+          ],
+          [
+            1352,
+            1355
+          ],
+          [
+            1381,
+            1383
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "matches": [],
+        "unmatched_gt_events": [
+          [
+            1082,
+            1145
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            366,
+            368
+          ],
+          [
+            542,
+            546
+          ],
+          [
+            572,
+            575
+          ],
+          [
+            602,
+            604
+          ],
+          [
+            632,
+            635
+          ],
+          [
+            662,
+            666
+          ],
+          [
+            692,
+            695
+          ],
+          [
+            722,
+            724
+          ],
+          [
+            752,
+            755
+          ],
+          [
+            782,
+            785
+          ],
+          [
+            812,
+            815
+          ],
+          [
+            842,
+            845
+          ],
+          [
+            872,
+            875
+          ],
+          [
+            900,
+            905
+          ],
+          [
+            932,
+            934
+          ],
+          [
+            962,
+            965
+          ],
+          [
+            992,
+            994
+          ],
+          [
+            1022,
+            1025
+          ],
+          [
+            1052,
+            1054
+          ],
+          [
+            1063,
+            1066
+          ],
+          [
+            1070,
+            1079
+          ],
+          [
+            1142,
+            1144
+          ],
+          [
+            1203,
+            1205
+          ],
+          [
+            1232,
+            1234
+          ],
+          [
+            1262,
+            1265
+          ],
+          [
+            1292,
+            1295
+          ],
+          [
+            1322,
+            1325
+          ],
+          [
+            1352,
+            1355
+          ],
+          [
+            1381,
+            1383
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 0,
+          "fp_events": 30,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      }
+    },
+    {
+      "kpi_id": "9bd90500bfd11edb",
+      "date": "2017-05-04",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 11,
+        "severe_gap_excluded": 1
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            228,
+            366
+          ]
+        ],
+        "pred_events": [
+          [
+            226,
+            228
+          ],
+          [
+            236,
+            239
+          ],
+          [
+            288,
+            293
+          ],
+          [
+            553,
+            558
+          ],
+          [
+            613,
+            617
+          ],
+          [
+            669,
+            674
+          ],
+          [
+            850,
+            855
+          ],
+          [
+            909,
+            912
+          ],
+          [
+            1004,
+            1009
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              228,
+              366
+            ],
+            "pred_event": [
+              226,
+              228
+            ],
+            "match_window": [
+              223,
+              371
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            236,
+            239
+          ],
+          [
+            288,
+            293
+          ],
+          [
+            553,
+            558
+          ],
+          [
+            613,
+            617
+          ],
+          [
+            669,
+            674
+          ],
+          [
+            850,
+            855
+          ],
+          [
+            909,
+            912
+          ],
+          [
+            1004,
+            1009
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 8,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.111111,
+          "recall": 1.0,
+          "f1": 0.2
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            228,
+            366
+          ]
+        ],
+        "pred_events": [
+          [
+            226,
+            228
+          ],
+          [
+            236,
+            239
+          ],
+          [
+            288,
+            293
+          ],
+          [
+            553,
+            558
+          ],
+          [
+            613,
+            617
+          ],
+          [
+            669,
+            674
+          ],
+          [
+            850,
+            855
+          ],
+          [
+            909,
+            912
+          ],
+          [
+            1004,
+            1009
+          ]
+        ],
+        "matches": [],
+        "unmatched_gt_events": [
+          [
+            228,
+            366
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            226,
+            228
+          ],
+          [
+            236,
+            239
+          ],
+          [
+            288,
+            293
+          ],
+          [
+            553,
+            558
+          ],
+          [
+            613,
+            617
+          ],
+          [
+            669,
+            674
+          ],
+          [
+            850,
+            855
+          ],
+          [
+            909,
+            912
+          ],
+          [
+            1004,
+            1009
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 0,
+          "fp_events": 9,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      }
+    },
+    {
+      "kpi_id": "9ee5879409dccef9",
+      "date": "2017-05-19",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            1114,
+            1394
+          ]
+        ],
+        "pred_events": [
+          [
+            4,
+            6
+          ],
+          [
+            1117,
+            1119
+          ],
+          [
+            1270,
+            1275
+          ],
+          [
+            1349,
+            1352
+          ],
+          [
+            1394,
+            1396
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              1114,
+              1394
+            ],
+            "pred_event": [
+              1117,
+              1119
+            ],
+            "match_window": [
+              1109,
+              1399
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            4,
+            6
+          ],
+          [
+            1270,
+            1275
+          ],
+          [
+            1349,
+            1352
+          ],
+          [
+            1394,
+            1396
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 5,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.166667,
+          "recall": 1.0,
+          "f1": 0.285714
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            1114,
+            1394
+          ]
+        ],
+        "pred_events": [
+          [
+            4,
+            6
+          ],
+          [
+            1117,
+            1119
+          ],
+          [
+            1270,
+            1275
+          ],
+          [
+            1349,
+            1352
+          ],
+          [
+            1394,
+            1396
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              1114,
+              1394
+            ],
+            "pred_event": [
+              1117,
+              1119
+            ],
+            "delay_window": [
+              1114,
+              1119
+            ],
+            "detection_delay_points": 3
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            4,
+            6
+          ],
+          [
+            1270,
+            1275
+          ],
+          [
+            1349,
+            1352
+          ],
+          [
+            1394,
+            1396
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 5,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.166667,
+          "recall": 1.0,
+          "f1": 0.285714
+        }
+      }
+    },
+    {
+      "kpi_id": "a40b1df87e3f1c87",
+      "date": "2017-05-11",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            1045,
+            1049
+          ],
+          [
+            1240,
+            1243
+          ]
+        ],
+        "pred_events": [
+          [
+            954,
+            959
+          ],
+          [
+            1019,
+            1024
+          ],
+          [
+            1240,
+            1243
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              1240,
+              1243
+            ],
+            "pred_event": [
+              1240,
+              1243
+            ],
+            "match_window": [
+              1235,
+              1248
+            ]
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            1045,
+            1049
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            954,
+            959
+          ],
+          [
+            1019,
+            1024
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 2,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.333333,
+          "recall": 0.5,
+          "f1": 0.4
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            1045,
+            1049
+          ],
+          [
+            1240,
+            1243
+          ]
+        ],
+        "pred_events": [
+          [
+            954,
+            959
+          ],
+          [
+            1019,
+            1024
+          ],
+          [
+            1240,
+            1243
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              1240,
+              1243
+            ],
+            "pred_event": [
+              1240,
+              1243
+            ],
+            "delay_window": [
+              1240,
+              1245
+            ],
+            "detection_delay_points": 0
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            1045,
+            1049
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            954,
+            959
+          ],
+          [
+            1019,
+            1024
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 2,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.333333,
+          "recall": 0.5,
+          "f1": 0.4
+        }
+      }
+    },
+    {
+      "kpi_id": "a5bf5d65261d859a",
+      "date": "2017-05-10",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            1033,
+            1035
+          ]
+        ],
+        "pred_events": [
+          [
+            690,
+            705
+          ],
+          [
+            744,
+            746
+          ],
+          [
+            751,
+            760
+          ],
+          [
+            895,
+            899
+          ],
+          [
+            1027,
+            1029
+          ],
+          [
+            1034,
+            1036
+          ],
+          [
+            1322,
+            1333
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              1033,
+              1035
+            ],
+            "pred_event": [
+              1027,
+              1029
+            ],
+            "match_window": [
+              1028,
+              1040
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            690,
+            705
+          ],
+          [
+            744,
+            746
+          ],
+          [
+            751,
+            760
+          ],
+          [
+            895,
+            899
+          ],
+          [
+            1034,
+            1036
+          ],
+          [
+            1322,
+            1333
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 6,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.142857,
+          "recall": 1.0,
+          "f1": 0.25
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            1033,
+            1035
+          ]
+        ],
+        "pred_events": [
+          [
+            690,
+            705
+          ],
+          [
+            744,
+            746
+          ],
+          [
+            751,
+            760
+          ],
+          [
+            895,
+            899
+          ],
+          [
+            1027,
+            1029
+          ],
+          [
+            1034,
+            1036
+          ],
+          [
+            1322,
+            1333
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              1033,
+              1035
+            ],
+            "pred_event": [
+              1034,
+              1036
+            ],
+            "delay_window": [
+              1033,
+              1038
+            ],
+            "detection_delay_points": 1
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            690,
+            705
+          ],
+          [
+            744,
+            746
+          ],
+          [
+            751,
+            760
+          ],
+          [
+            895,
+            899
+          ],
+          [
+            1027,
+            1029
+          ],
+          [
+            1322,
+            1333
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 6,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.142857,
+          "recall": 1.0,
+          "f1": 0.25
+        }
+      }
+    },
+    {
+      "kpi_id": "affb01ca2b4f0b45",
+      "date": "2017-05-23",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            299,
+            318
+          ],
+          [
+            320,
+            366
+          ],
+          [
+            1155,
+            1157
+          ]
+        ],
+        "pred_events": [
+          [
+            301,
+            310
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              299,
+              318
+            ],
+            "pred_event": [
+              301,
+              310
+            ],
+            "match_window": [
+              294,
+              323
+            ]
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            320,
+            366
+          ],
+          [
+            1155,
+            1157
+          ]
+        ],
+        "unmatched_pred_events": [],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 0,
+          "fn_events": 2
+        },
+        "event_metrics": {
+          "precision": 1.0,
+          "recall": 0.333333,
+          "f1": 0.5
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            299,
+            318
+          ],
+          [
+            320,
+            366
+          ],
+          [
+            1155,
+            1157
+          ]
+        ],
+        "pred_events": [
+          [
+            301,
+            310
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              299,
+              318
+            ],
+            "pred_event": [
+              301,
+              310
+            ],
+            "delay_window": [
+              299,
+              304
+            ],
+            "detection_delay_points": 2
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            320,
+            366
+          ],
+          [
+            1155,
+            1157
+          ]
+        ],
+        "unmatched_pred_events": [],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 0,
+          "fn_events": 2
+        },
+        "event_metrics": {
+          "precision": 1.0,
+          "recall": 0.333333,
+          "f1": 0.5
+        }
+      }
+    },
+    {
+      "kpi_id": "c58bfcbacb2822d1",
+      "date": "2017-07-17",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            138,
+            144
+          ]
+        ],
+        "pred_events": [
+          [
+            99,
+            104
+          ],
+          [
+            333,
+            338
+          ],
+          [
+            640,
+            645
+          ],
+          [
+            774,
+            779
+          ],
+          [
+            916,
+            921
+          ],
+          [
+            1055,
+            1060
+          ],
+          [
+            1166,
+            1171
+          ]
+        ],
+        "matches": [],
+        "unmatched_gt_events": [
+          [
+            138,
+            144
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            99,
+            104
+          ],
+          [
+            333,
+            338
+          ],
+          [
+            640,
+            645
+          ],
+          [
+            774,
+            779
+          ],
+          [
+            916,
+            921
+          ],
+          [
+            1055,
+            1060
+          ],
+          [
+            1166,
+            1171
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 0,
+          "fp_events": 7,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            138,
+            144
+          ]
+        ],
+        "pred_events": [
+          [
+            99,
+            104
+          ],
+          [
+            333,
+            338
+          ],
+          [
+            640,
+            645
+          ],
+          [
+            774,
+            779
+          ],
+          [
+            916,
+            921
+          ],
+          [
+            1055,
+            1060
+          ],
+          [
+            1166,
+            1171
+          ]
+        ],
+        "matches": [],
+        "unmatched_gt_events": [
+          [
+            138,
+            144
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            99,
+            104
+          ],
+          [
+            333,
+            338
+          ],
+          [
+            640,
+            645
+          ],
+          [
+            774,
+            779
+          ],
+          [
+            916,
+            921
+          ],
+          [
+            1055,
+            1060
+          ],
+          [
+            1166,
+            1171
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 0,
+          "fp_events": 7,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      }
+    },
+    {
+      "kpi_id": "cff6d3c01e6a6bfa",
+      "date": "2017-05-23",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            326,
+            424
+          ],
+          [
+            1108,
+            1111
+          ]
+        ],
+        "pred_events": [
+          [
+            318,
+            318
+          ],
+          [
+            320,
+            337
+          ],
+          [
+            1109,
+            1111
+          ],
+          [
+            1190,
+            1192
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              326,
+              424
+            ],
+            "pred_event": [
+              320,
+              337
+            ],
+            "match_window": [
+              321,
+              429
+            ]
+          },
+          {
+            "gt_event": [
+              1108,
+              1111
+            ],
+            "pred_event": [
+              1109,
+              1111
+            ],
+            "match_window": [
+              1103,
+              1116
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            318,
+            318
+          ],
+          [
+            1190,
+            1192
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 2,
+          "fp_events": 2,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.666667
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            326,
+            424
+          ],
+          [
+            1108,
+            1111
+          ]
+        ],
+        "pred_events": [
+          [
+            318,
+            318
+          ],
+          [
+            320,
+            337
+          ],
+          [
+            1109,
+            1111
+          ],
+          [
+            1190,
+            1192
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              1108,
+              1111
+            ],
+            "pred_event": [
+              1109,
+              1111
+            ],
+            "delay_window": [
+              1108,
+              1113
+            ],
+            "detection_delay_points": 1
+          }
+        ],
+        "unmatched_gt_events": [
+          [
+            326,
+            424
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            318,
+            318
+          ],
+          [
+            320,
+            337
+          ],
+          [
+            1190,
+            1192
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 3,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.25,
+          "recall": 0.5,
+          "f1": 0.333333
+        }
+      }
+    },
+    {
+      "kpi_id": "da403e4e3f87c9e0",
+      "date": "2017-07-08",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            28,
+            43
+          ],
+          [
+            59,
+            76
+          ],
+          [
+            1143,
+            1150
+          ],
+          [
+            1197,
+            1202
+          ]
+        ],
+        "pred_events": [
+          [
+            29,
+            35
+          ],
+          [
+            37,
+            43
+          ],
+          [
+            59,
+            66
+          ],
+          [
+            70,
+            76
+          ],
+          [
+            127,
+            129
+          ],
+          [
+            154,
+            156
+          ],
+          [
+            185,
+            187
+          ],
+          [
+            232,
+            234
+          ],
+          [
+            484,
+            487
+          ],
+          [
+            491,
+            500
+          ],
+          [
+            503,
+            505
+          ],
+          [
+            508,
+            510
+          ],
+          [
+            512,
+            514
+          ],
+          [
+            666,
+            668
+          ],
+          [
+            707,
+            715
+          ],
+          [
+            717,
+            719
+          ],
+          [
+            730,
+            735
+          ],
+          [
+            738,
+            740
+          ],
+          [
+            750,
+            753
+          ],
+          [
+            773,
+            775
+          ],
+          [
+            778,
+            780
+          ],
+          [
+            785,
+            787
+          ],
+          [
+            909,
+            921
+          ],
+          [
+            1136,
+            1138
+          ],
+          [
+            1144,
+            1149
+          ],
+          [
+            1197,
+            1211
+          ],
+          [
+            1331,
+            1333
+          ],
+          [
+            1396,
+            1398
+          ],
+          [
+            1407,
+            1409
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              28,
+              43
+            ],
+            "pred_event": [
+              29,
+              35
+            ],
+            "match_window": [
+              23,
+              48
+            ]
+          },
+          {
+            "gt_event": [
+              59,
+              76
+            ],
+            "pred_event": [
+              59,
+              66
+            ],
+            "match_window": [
+              54,
+              81
+            ]
+          },
+          {
+            "gt_event": [
+              1143,
+              1150
+            ],
+            "pred_event": [
+              1136,
+              1138
+            ],
+            "match_window": [
+              1138,
+              1155
+            ]
+          },
+          {
+            "gt_event": [
+              1197,
+              1202
+            ],
+            "pred_event": [
+              1197,
+              1211
+            ],
+            "match_window": [
+              1192,
+              1207
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            37,
+            43
+          ],
+          [
+            70,
+            76
+          ],
+          [
+            127,
+            129
+          ],
+          [
+            154,
+            156
+          ],
+          [
+            185,
+            187
+          ],
+          [
+            232,
+            234
+          ],
+          [
+            484,
+            487
+          ],
+          [
+            491,
+            500
+          ],
+          [
+            503,
+            505
+          ],
+          [
+            508,
+            510
+          ],
+          [
+            512,
+            514
+          ],
+          [
+            666,
+            668
+          ],
+          [
+            707,
+            715
+          ],
+          [
+            717,
+            719
+          ],
+          [
+            730,
+            735
+          ],
+          [
+            738,
+            740
+          ],
+          [
+            750,
+            753
+          ],
+          [
+            773,
+            775
+          ],
+          [
+            778,
+            780
+          ],
+          [
+            785,
+            787
+          ],
+          [
+            909,
+            921
+          ],
+          [
+            1144,
+            1149
+          ],
+          [
+            1331,
+            1333
+          ],
+          [
+            1396,
+            1398
+          ],
+          [
+            1407,
+            1409
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 4,
+          "fp_events": 25,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.137931,
+          "recall": 1.0,
+          "f1": 0.242424
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            28,
+            43
+          ],
+          [
+            59,
+            76
+          ],
+          [
+            1143,
+            1150
+          ],
+          [
+            1197,
+            1202
+          ]
+        ],
+        "pred_events": [
+          [
+            29,
+            35
+          ],
+          [
+            37,
+            43
+          ],
+          [
+            59,
+            66
+          ],
+          [
+            70,
+            76
+          ],
+          [
+            127,
+            129
+          ],
+          [
+            154,
+            156
+          ],
+          [
+            185,
+            187
+          ],
+          [
+            232,
+            234
+          ],
+          [
+            484,
+            487
+          ],
+          [
+            491,
+            500
+          ],
+          [
+            503,
+            505
+          ],
+          [
+            508,
+            510
+          ],
+          [
+            512,
+            514
+          ],
+          [
+            666,
+            668
+          ],
+          [
+            707,
+            715
+          ],
+          [
+            717,
+            719
+          ],
+          [
+            730,
+            735
+          ],
+          [
+            738,
+            740
+          ],
+          [
+            750,
+            753
+          ],
+          [
+            773,
+            775
+          ],
+          [
+            778,
+            780
+          ],
+          [
+            785,
+            787
+          ],
+          [
+            909,
+            921
+          ],
+          [
+            1136,
+            1138
+          ],
+          [
+            1144,
+            1149
+          ],
+          [
+            1197,
+            1211
+          ],
+          [
+            1331,
+            1333
+          ],
+          [
+            1396,
+            1398
+          ],
+          [
+            1407,
+            1409
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              28,
+              43
+            ],
+            "pred_event": [
+              29,
+              35
+            ],
+            "delay_window": [
+              28,
+              33
+            ],
+            "detection_delay_points": 1
+          },
+          {
+            "gt_event": [
+              59,
+              76
+            ],
+            "pred_event": [
+              59,
+              66
+            ],
+            "delay_window": [
+              59,
+              64
+            ],
+            "detection_delay_points": 0
+          },
+          {
+            "gt_event": [
+              1143,
+              1150
+            ],
+            "pred_event": [
+              1144,
+              1149
+            ],
+            "delay_window": [
+              1143,
+              1148
+            ],
+            "detection_delay_points": 1
+          },
+          {
+            "gt_event": [
+              1197,
+              1202
+            ],
+            "pred_event": [
+              1197,
+              1211
+            ],
+            "delay_window": [
+              1197,
+              1202
+            ],
+            "detection_delay_points": 0
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            37,
+            43
+          ],
+          [
+            70,
+            76
+          ],
+          [
+            127,
+            129
+          ],
+          [
+            154,
+            156
+          ],
+          [
+            185,
+            187
+          ],
+          [
+            232,
+            234
+          ],
+          [
+            484,
+            487
+          ],
+          [
+            491,
+            500
+          ],
+          [
+            503,
+            505
+          ],
+          [
+            508,
+            510
+          ],
+          [
+            512,
+            514
+          ],
+          [
+            666,
+            668
+          ],
+          [
+            707,
+            715
+          ],
+          [
+            717,
+            719
+          ],
+          [
+            730,
+            735
+          ],
+          [
+            738,
+            740
+          ],
+          [
+            750,
+            753
+          ],
+          [
+            773,
+            775
+          ],
+          [
+            778,
+            780
+          ],
+          [
+            785,
+            787
+          ],
+          [
+            909,
+            921
+          ],
+          [
+            1136,
+            1138
+          ],
+          [
+            1331,
+            1333
+          ],
+          [
+            1396,
+            1398
+          ],
+          [
+            1407,
+            1409
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 4,
+          "fp_events": 25,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.137931,
+          "recall": 1.0,
+          "f1": 0.242424
+        }
+      }
+    },
+    {
+      "kpi_id": "e0770391decc44ce",
+      "date": "2017-04-05",
+      "run_valid_for_formal_eval": true,
+      "window_status_counts": {
+        "evaluated": 12
+      },
+      "metric_symmetric_tolerance": {
+        "mode": "event_f1_symmetric_tolerance",
+        "tolerance_points": 5,
+        "gt_events": [
+          [
+            1083,
+            1144
+          ]
+        ],
+        "pred_events": [
+          [
+            542,
+            546
+          ],
+          [
+            572,
+            575
+          ],
+          [
+            602,
+            605
+          ],
+          [
+            632,
+            636
+          ],
+          [
+            662,
+            665
+          ],
+          [
+            692,
+            695
+          ],
+          [
+            714,
+            719
+          ],
+          [
+            722,
+            725
+          ],
+          [
+            752,
+            755
+          ],
+          [
+            782,
+            785
+          ],
+          [
+            801,
+            806
+          ],
+          [
+            812,
+            815
+          ],
+          [
+            842,
+            845
+          ],
+          [
+            872,
+            875
+          ],
+          [
+            901,
+            905
+          ],
+          [
+            932,
+            934
+          ],
+          [
+            962,
+            965
+          ],
+          [
+            992,
+            994
+          ],
+          [
+            1022,
+            1025
+          ],
+          [
+            1052,
+            1054
+          ],
+          [
+            1063,
+            1068
+          ],
+          [
+            1070,
+            1079
+          ],
+          [
+            1142,
+            1144
+          ],
+          [
+            1161,
+            1166
+          ],
+          [
+            1203,
+            1205
+          ],
+          [
+            1232,
+            1235
+          ],
+          [
+            1262,
+            1267
+          ],
+          [
+            1292,
+            1295
+          ],
+          [
+            1322,
+            1325
+          ],
+          [
+            1352,
+            1355
+          ],
+          [
+            1381,
+            1383
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "matches": [
+          {
+            "gt_event": [
+              1083,
+              1144
+            ],
+            "pred_event": [
+              1070,
+              1079
+            ],
+            "match_window": [
+              1078,
+              1149
+            ]
+          }
+        ],
+        "unmatched_gt_events": [],
+        "unmatched_pred_events": [
+          [
+            542,
+            546
+          ],
+          [
+            572,
+            575
+          ],
+          [
+            602,
+            605
+          ],
+          [
+            632,
+            636
+          ],
+          [
+            662,
+            665
+          ],
+          [
+            692,
+            695
+          ],
+          [
+            714,
+            719
+          ],
+          [
+            722,
+            725
+          ],
+          [
+            752,
+            755
+          ],
+          [
+            782,
+            785
+          ],
+          [
+            801,
+            806
+          ],
+          [
+            812,
+            815
+          ],
+          [
+            842,
+            845
+          ],
+          [
+            872,
+            875
+          ],
+          [
+            901,
+            905
+          ],
+          [
+            932,
+            934
+          ],
+          [
+            962,
+            965
+          ],
+          [
+            992,
+            994
+          ],
+          [
+            1022,
+            1025
+          ],
+          [
+            1052,
+            1054
+          ],
+          [
+            1063,
+            1068
+          ],
+          [
+            1142,
+            1144
+          ],
+          [
+            1161,
+            1166
+          ],
+          [
+            1203,
+            1205
+          ],
+          [
+            1232,
+            1235
+          ],
+          [
+            1262,
+            1267
+          ],
+          [
+            1292,
+            1295
+          ],
+          [
+            1322,
+            1325
+          ],
+          [
+            1352,
+            1355
+          ],
+          [
+            1381,
+            1383
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 1,
+          "fp_events": 31,
+          "fn_events": 0
+        },
+        "event_metrics": {
+          "precision": 0.03125,
+          "recall": 1.0,
+          "f1": 0.060606
+        }
+      },
+      "metric_causal_delay": {
+        "mode": "event_f1_causal_delay",
+        "allowed_delay_points": 5,
+        "gt_events": [
+          [
+            1083,
+            1144
+          ]
+        ],
+        "pred_events": [
+          [
+            542,
+            546
+          ],
+          [
+            572,
+            575
+          ],
+          [
+            602,
+            605
+          ],
+          [
+            632,
+            636
+          ],
+          [
+            662,
+            665
+          ],
+          [
+            692,
+            695
+          ],
+          [
+            714,
+            719
+          ],
+          [
+            722,
+            725
+          ],
+          [
+            752,
+            755
+          ],
+          [
+            782,
+            785
+          ],
+          [
+            801,
+            806
+          ],
+          [
+            812,
+            815
+          ],
+          [
+            842,
+            845
+          ],
+          [
+            872,
+            875
+          ],
+          [
+            901,
+            905
+          ],
+          [
+            932,
+            934
+          ],
+          [
+            962,
+            965
+          ],
+          [
+            992,
+            994
+          ],
+          [
+            1022,
+            1025
+          ],
+          [
+            1052,
+            1054
+          ],
+          [
+            1063,
+            1068
+          ],
+          [
+            1070,
+            1079
+          ],
+          [
+            1142,
+            1144
+          ],
+          [
+            1161,
+            1166
+          ],
+          [
+            1203,
+            1205
+          ],
+          [
+            1232,
+            1235
+          ],
+          [
+            1262,
+            1267
+          ],
+          [
+            1292,
+            1295
+          ],
+          [
+            1322,
+            1325
+          ],
+          [
+            1352,
+            1355
+          ],
+          [
+            1381,
+            1383
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "matches": [],
+        "unmatched_gt_events": [
+          [
+            1083,
+            1144
+          ]
+        ],
+        "unmatched_pred_events": [
+          [
+            542,
+            546
+          ],
+          [
+            572,
+            575
+          ],
+          [
+            602,
+            605
+          ],
+          [
+            632,
+            636
+          ],
+          [
+            662,
+            665
+          ],
+          [
+            692,
+            695
+          ],
+          [
+            714,
+            719
+          ],
+          [
+            722,
+            725
+          ],
+          [
+            752,
+            755
+          ],
+          [
+            782,
+            785
+          ],
+          [
+            801,
+            806
+          ],
+          [
+            812,
+            815
+          ],
+          [
+            842,
+            845
+          ],
+          [
+            872,
+            875
+          ],
+          [
+            901,
+            905
+          ],
+          [
+            932,
+            934
+          ],
+          [
+            962,
+            965
+          ],
+          [
+            992,
+            994
+          ],
+          [
+            1022,
+            1025
+          ],
+          [
+            1052,
+            1054
+          ],
+          [
+            1063,
+            1068
+          ],
+          [
+            1070,
+            1079
+          ],
+          [
+            1142,
+            1144
+          ],
+          [
+            1161,
+            1166
+          ],
+          [
+            1203,
+            1205
+          ],
+          [
+            1232,
+            1235
+          ],
+          [
+            1262,
+            1267
+          ],
+          [
+            1292,
+            1295
+          ],
+          [
+            1322,
+            1325
+          ],
+          [
+            1352,
+            1355
+          ],
+          [
+            1381,
+            1383
+          ],
+          [
+            1434,
+            1439
+          ]
+        ],
+        "event_confusion_summary": {
+          "tp_events": 0,
+          "fp_events": 32,
+          "fn_events": 1
+        },
+        "event_metrics": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      }
+    }
+  ]
+}

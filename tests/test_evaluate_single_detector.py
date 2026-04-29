@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from mcp_server.eval.evaluate_single_detector import evaluate_detector_ready_window
+from mcp_server.eval.primary_eval_policy import LEFT_EVAL_MODE, PRIMARY_EVAL_MODE
 
 
 def _timestamps(length: int) -> list[int]:
@@ -28,8 +29,8 @@ def _evaluate(
     )
 
 
-def _canonical_pa_metrics(result: dict) -> dict:
-    return result["evaluation"]["bundles"]["canonical_pa"]["point_metrics"]
+def _primary_metrics(result: dict) -> dict:
+    return result["evaluation"]["bundles"][PRIMARY_EVAL_MODE]["point_metrics"]
 
 
 def _spike_case() -> tuple[np.ndarray, np.ndarray]:
@@ -90,9 +91,9 @@ def test_evaluate_detector_ready_window_returns_zscore_fragments_and_metrics() -
     left, right = result["predicted_spans"][0]
     assert 50 <= right
     assert left <= 52
-    assert result["evaluation"]["primary_mode"] == "canonical_pa"
-    assert _canonical_pa_metrics(result)["recall"] > 0.0
-    assert {"point", "canonical_pa", "canonical_pa_delay"} <= set(result["evaluation"]["bundles"].keys())
+    assert result["evaluation"]["primary_mode"] == PRIMARY_EVAL_MODE
+    assert _primary_metrics(result)["recall"] > 0.0
+    assert set(result["evaluation"]["bundles"].keys()) == {"point", PRIMARY_EVAL_MODE, LEFT_EVAL_MODE}
 
 
 def test_evaluate_detector_ready_window_returns_mean_shift_fragments_and_metrics() -> None:
@@ -105,7 +106,7 @@ def test_evaluate_detector_ready_window_returns_mean_shift_fragments_and_metrics
     assert right >= left
     assert 60 <= right
     assert left <= 100
-    assert _canonical_pa_metrics(result)["recall"] > 0.0
+    assert _primary_metrics(result)["recall"] > 0.0
 
 
 @pytest.mark.xfail(
@@ -122,7 +123,7 @@ def test_evaluate_detector_ready_window_should_eventually_return_left_body_mean_
     assert right >= left
     assert 0 <= right
     assert left <= 40
-    assert _canonical_pa_metrics(result)["recall"] > 0.0
+    assert _primary_metrics(result)["recall"] > 0.0
 
 
 @pytest.mark.xfail(
@@ -135,8 +136,8 @@ def test_evaluate_detector_ready_window_mean_shift_should_eventually_stay_quiet_
     result = _evaluate("detect_mean_shift", series, gt_labels)
 
     assert result["predicted_spans"] == []
-    assert _canonical_pa_metrics(result)["precision"] == 0.0
-    assert _canonical_pa_metrics(result)["recall"] == 0.0
+    assert _primary_metrics(result)["precision"] == 0.0
+    assert _primary_metrics(result)["recall"] == 0.0
 
 
 def test_evaluate_detector_ready_window_returns_matrix_profile_fragments_and_metrics() -> None:
@@ -149,7 +150,7 @@ def test_evaluate_detector_ready_window_returns_matrix_profile_fragments_and_met
     assert right >= left
     assert 48 <= right
     assert left <= 59
-    assert _canonical_pa_metrics(result)["recall"] > 0.0
+    assert _primary_metrics(result)["recall"] > 0.0
 
 
 def test_evaluate_detector_ready_window_returns_ruptures_fragments_and_metrics() -> None:
@@ -162,7 +163,7 @@ def test_evaluate_detector_ready_window_returns_ruptures_fragments_and_metrics()
     assert right >= left
     assert 58 <= right
     assert left <= 70
-    assert _canonical_pa_metrics(result)["recall"] > 0.0
+    assert _primary_metrics(result)["recall"] > 0.0
 
 
 @pytest.mark.skipif(pytest.importorskip("prophet", reason="prophet package is unavailable") is None, reason="prophet package is unavailable")
@@ -180,9 +181,9 @@ def test_evaluate_detector_ready_window_returns_prophet_fragments_and_metrics() 
     assert right >= left
     assert 50 <= right
     assert left <= 64
-    assert result["evaluation"]["primary_mode"] == "canonical_pa"
-    assert result["evaluation"]["bundles"]["canonical_pa"]["point_metrics"]["recall"] > 0.0
-    assert {"point", "canonical_pa", "canonical_pa_delay"} <= set(result["evaluation"]["bundles"].keys())
+    assert result["evaluation"]["primary_mode"] == PRIMARY_EVAL_MODE
+    assert result["evaluation"]["bundles"][PRIMARY_EVAL_MODE]["point_metrics"]["recall"] > 0.0
+    assert set(result["evaluation"]["bundles"].keys()) == {"point", PRIMARY_EVAL_MODE, LEFT_EVAL_MODE}
 
 
 def test_detector_evaluation_archetypes_cover_complementary_fragment_roles() -> None:
@@ -204,7 +205,7 @@ def test_detector_evaluation_archetypes_cover_complementary_fragment_roles() -> 
         scores = {}
         for detector_name in coverage:
             result = _evaluate(detector_name, series, gt_labels)
-            scores[detector_name] = _canonical_pa_metrics(result)["f1"]
+            scores[detector_name] = _primary_metrics(result)["f1"]
             if scores[detector_name] > 0.0:
                 coverage[detector_name].add(name)
         evaluated[name] = {"expected_best": expected_best, "scores": scores}

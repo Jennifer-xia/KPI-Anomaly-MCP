@@ -11,8 +11,9 @@ detection on the KPI-2018 dataset.
 - Client-side preprocessing
 - Two detector calls plus one seasonal reference review
 - Final LLM verdict
-- KPI-2018 evaluation with `canonical_pa` as the primary metric and `delay=7`
-  as an auxiliary metric
+- Primary evaluation with `symmetric_tolerance_pa_5min`, plus
+  `left_tolerance_pa_5min` and raw `point` metrics as diagnostic point-level
+  metrics
 
 ## Main Runtime Files
 - [client_online_agent_mcp.py](/D:/AIOps/mcp/mcp-servers/client_online_agent_mcp.py)
@@ -44,9 +45,10 @@ detection on the KPI-2018 dataset.
 - [mcp_server/tools/review/seasonal_reference.py](/D:/AIOps/mcp/mcp-servers/mcp_server/tools/review/seasonal_reference.py)
   Seasonal reference review. Supplies baseline-window context and simple
   span-vs-reference comparisons.
-- [mcp_server/eval/kpi2018_metrics.py](/D:/AIOps/mcp/mcp-servers/mcp_server/eval/kpi2018_metrics.py)
-  KPI-2018 metric implementation for point metrics, canonical point-adjusted
-  metrics, and delay-adjusted point-adjusted metrics.
+- [mcp_server/eval/primary_eval_policy.py](/D:/AIOps/mcp/mcp-servers/mcp_server/eval/primary_eval_policy.py)
+  Formal evaluation policy. The primary metric is fixed to symmetric
+  +/-5-minute point-adjusted F1, with early-only +/-5-left and raw point
+  metrics kept for diagnostics.
 
 ## Current 5-Turn Protocol
 1. `extract_features_basic`

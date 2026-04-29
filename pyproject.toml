@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "mcp-servers"
 version = "0.1.0"
@@ -9,11 +13,13 @@ dependencies = [
     "fastapi>=0.128.0",
     "httpx>=0.28.1",
     "ipywidgets>=8.1.8",
+    "mcp>=1.0.0",
     "notebook>=7.5.5",
     "openai>=2.16.0",
     "plotly>=6.6.0",
     "prophet>=1.3.0",
     "python-dotenv>=1.2.1",
+    "pywin32>=306; sys_platform == 'win32'",
     "ruptures>=1.1.10",
     "scipy>=1.17.0",
     "stumpy>=1.13.0",
@@ -24,12 +30,14 @@ dependencies = [
 dev = [
     "black>=26.1.0",
     "isort>=7.0.0",
-    "mcp[cli,types]>=1.0.0",
     "pytest>=9.0.2",
 ]
 
 [tool.setuptools]
-packages = ["mcp_server"]
+py-modules = ["client_online_agent_mcp"]
+
+[tool.setuptools.packages.find]
+include = ["mcp_server*"]
 
 [tool.setuptools.package-data]
 mcp_server = ["py.typed"]

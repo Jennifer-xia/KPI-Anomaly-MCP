@@ -24,8 +24,15 @@ from mcp.client.stdio import stdio_client
 from mcp_server.eval import (
     apply_observed_run_rule as _eval_apply_observed_run_rule,
     compute_metrics as _eval_compute_metrics,
-    compute_standard_kpi2018_bundles as _compute_standard_kpi2018_bundles,
+    compute_primary_eval_bundles as _compute_primary_eval_bundles,
+    extract_primary_bundle as _extract_primary_bundle,
+    LEFT_EVAL_METRIC_NAME,
+    LEFT_EVAL_MODE,
+    make_empty_primary_eval_bundles as _make_empty_primary_eval_bundles,
     new_confusion_summary as _new_confusion_summary,
+    PRIMARY_EVAL_METRIC_NAME,
+    PRIMARY_EVAL_MODE,
+    PRIMARY_TOLERANCE_POINTS,
     spans_to_binary as _spans_to_binary,
 )
 from mcp_server.config.runtime_defaults import DEFAULT_WINDOW_POINTS
@@ -48,7 +55,7 @@ DEFAULT_KPI_TIMEZONE = ZoneInfo("Asia/Shanghai")
 DEFAULT_KPI_PRE_RESAMPLE_MAX_GAP_SEC = float(os.getenv("KPI_PRE_RESAMPLE_MAX_GAP_SEC", "300"))
 DEFAULT_KPI_SEVERE_GAP_MIN_POINTS = int(os.getenv("KPI_SEVERE_GAP_MIN_POINTS", str(DEFAULT_WINDOW_POINTS // 2)))
 DEFAULT_KPI_WINDOW_MAX_ATTEMPTS = int(os.getenv("KPI_WINDOW_MAX_ATTEMPTS", "3"))
-DEFAULT_KPI_PA_DELAY_POINTS = int(os.getenv("KPI_PA_DELAY_POINTS", "7"))
+DEFAULT_DETECTOR_SLOT_TEXT_RETRY_LIMIT = int(os.getenv("KPI_DETECTOR_SLOT_TEXT_RETRY_LIMIT", "1"))
 
 DEFAULT_KPI_CASES: Dict[str, str] = {
     "02e99bd4f6cfb33f": "2017-05-12",
@@ -1551,8 +1558,12 @@ class QwenMCPAgentRunner:
             run_log_trace = []
             token_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
             final_verdict = {"error": "Max turns reached without verdict"}
+            detector_slot_text_retry_counts: Dict[int, int] = {}
+            detector_slot_text_retry_total = 0
+            detector_slot_plain_text_prevented = False
 
-            for turn in range(max_turns):
+            turn = 0
+            while turn < max_turns:
                 current_tools: List[Dict[str, Any]] = []
                 current_missing_points = int(np.sum(~np.isfinite(current_X_window[:, 0])))
                 review_turn_idx = (max_turns - 2) if enable_secondary_review else None
@@ -1638,6 +1649,11 @@ class QwenMCPAgentRunner:
                     current_tools = _sort_detection_tools(
                         [t for t in mcp_tools_schema if t["function"]["name"] in allowed_names]
                     )
+                is_detector_slot = bool(set(allowed_names) & set(PRIMARY_ROUTING_DETECTORS)) and not (
+                    "submit_final_verdict" in allowed_names
+                    or "review_seasonal_reference" in allowed_names
+                    or "extract_features_basic" in allowed_names
+                )
 
                 print(f"   [Agent Turn {turn + 1}/{max_turns}] 🧠 Reasoning and deciding...")
                 max_retries = 3
@@ -1730,7 +1746,6 @@ class QwenMCPAgentRunner:
                     print("   [Agent] ⚠️ LLM stopped issuing tool calls without submitting verdict.")
                     turn_trace["llm_content_rationale"] = msg.content or ""
                     turn_trace["error"] = "no_tool_call_no_final_verdict"
-                    run_log_trace.append(turn_trace)
                     if turn < max_turns - 1:
                         print("   [Agent] LLM stopped issuing tool calls without submitting verdict. Forcing protocol recovery.")
                         if allowed_names == {"review_seasonal_reference"}:
@@ -1760,15 +1775,37 @@ class QwenMCPAgentRunner:
                                     "You must continue the state machine by calling exactly one detector tool. "
                                     "Do not submit the final verdict yet because the mandatory review step has not finished."
                                 )
+                        retry_count = int(detector_slot_text_retry_counts.get(turn, 0))
+                        can_retry_same_detector_slot = (
+                            is_detector_slot
+                            and retry_count < max(0, int(DEFAULT_DETECTOR_SLOT_TEXT_RETRY_LIMIT))
+                        )
+                        if can_retry_same_detector_slot:
+                            retry_count += 1
+                            detector_slot_text_retry_counts[turn] = retry_count
+                            detector_slot_text_retry_total += 1
+                            detector_slot_plain_text_prevented = True
+                            turn_trace["error"] = "detector_slot_plain_text_no_tool_call_retried"
+                            turn_trace["detector_slot_retry_count"] = retry_count
+                            recovery_message += (
+                                " This detector slot has not been consumed yet. Your next response must call exactly one "
+                                "currently available detector tool; explanatory text alone will be ignored and retried only "
+                                "within the configured retry limit."
+                            )
+                        run_log_trace.append(turn_trace)
                         messages.append(
                             {
                                 "role": "system",
                                 "content": recovery_message,
                             }
                         )
+                        if can_retry_same_detector_slot:
+                            continue
+                        turn += 1
                         continue
 
                     print("   [Agent] Final turn ended without any valid tool call or final verdict.")
+                    run_log_trace.append(turn_trace)
                     incomplete_verdict_reason = "llm_stopped_without_tool_call_or_final_verdict"
                     final_verdict = _make_empty_final_verdict(
                         (
@@ -1923,6 +1960,7 @@ class QwenMCPAgentRunner:
                 )
                 for deferred_message in deferred_system_messages:
                     messages.append(deferred_message)
+                turn += 1
 
             if (
                 not verdict_submitted
@@ -1964,6 +2002,8 @@ class QwenMCPAgentRunner:
                             "protocol_violation_reason": protocol_violation_reason,
                             "tool_failure_count": int(tool_failure_count),
                             "manual_data_override_attempts": int(manual_data_override_attempts),
+                            "detector_slot_text_retry_total": int(detector_slot_text_retry_total),
+                            "detector_slot_plain_text_prevented": bool(detector_slot_plain_text_prevented),
                         },
                         "latency_ms": round((time.perf_counter() - window_start_time) * 1000.0, 3),
                     },
@@ -2093,15 +2133,7 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         }
 
     def _make_empty_window_evaluation() -> Dict[str, Any]:
-        return {
-            "primary_mode": "canonical_pa",
-            "delay_points": int(DEFAULT_KPI_PA_DELAY_POINTS),
-            "bundles": {
-                "point": None,
-                "canonical_pa": None,
-                "canonical_pa_delay": None,
-            },
-        }
+        return _make_empty_primary_eval_bundles()
 
     batch_summary: Dict[str, Any] = {
         "dataset_mode": "kpi_single_csv",
@@ -2129,26 +2161,30 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         "run_valid_for_formal_eval": False,
         "total_latency_ms": 0.0,
         "total_token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-        "primary_eval_mode": "canonical_pa",
+        "primary_eval_mode": PRIMARY_EVAL_MODE,
+        "primary_metric_name": PRIMARY_EVAL_METRIC_NAME,
         "primary_metrics": {},
         "primary_point_confusion_summary": _new_confusion_summary(),
         "evaluation_summary": {
-            "primary_mode": "canonical_pa",
-            "delay_points": int(DEFAULT_KPI_PA_DELAY_POINTS),
+            "primary_mode": PRIMARY_EVAL_MODE,
+            "primary_metric_name": PRIMARY_EVAL_METRIC_NAME,
+            "tolerance_points": int(PRIMARY_TOLERANCE_POINTS),
             "bundles": {
                 "point": {
                     "mode": "point",
                     "point_confusion_summary": _new_confusion_summary(),
                     "point_metrics": {},
                 },
-                "canonical_pa": {
-                    "mode": "canonical_pa",
+                PRIMARY_EVAL_MODE: {
+                    "mode": PRIMARY_EVAL_MODE,
+                    "tolerance_points": int(PRIMARY_TOLERANCE_POINTS),
                     "point_confusion_summary": _new_confusion_summary(),
                     "point_metrics": {},
                 },
-                "canonical_pa_delay": {
-                    "mode": "canonical_pa_delay",
-                    "allowed_delay_points": int(DEFAULT_KPI_PA_DELAY_POINTS),
+                LEFT_EVAL_MODE: {
+                    "mode": LEFT_EVAL_MODE,
+                    "display_name": LEFT_EVAL_METRIC_NAME,
+                    "left_tolerance_points": int(PRIMARY_TOLERANCE_POINTS),
                     "point_confusion_summary": _new_confusion_summary(),
                     "point_metrics": {},
                 },
@@ -2292,7 +2328,8 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                     "eval_mask_1d": observed_mask_window.astype(int).tolist(),
                     "unknown_mask_1d": unknown_mask_window.astype(int).tolist(),
                 },
-                "primary_eval_mode": "canonical_pa",
+                "primary_eval_mode": PRIMARY_EVAL_MODE,
+                "primary_metric_name": PRIMARY_EVAL_METRIC_NAME,
                 "primary_point_confusion_summary": None,
                 "primary_metrics": None,
                 "evaluation": _make_empty_window_evaluation(),
@@ -2435,7 +2472,8 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                         "eval_mask_1d": observed_mask_window.astype(int).tolist(),
                         "unknown_mask_1d": unknown_mask_window.astype(int).tolist(),
                     },
-                    "primary_eval_mode": "canonical_pa",
+                    "primary_eval_mode": PRIMARY_EVAL_MODE,
+                    "primary_metric_name": PRIMARY_EVAL_METRIC_NAME,
                     "primary_point_confusion_summary": None,
                     "primary_metrics": None,
                     "evaluation": _make_empty_window_evaluation(),
@@ -2703,20 +2741,15 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
             eval_status = "evaluated"
 
         evaluation = (
-            _compute_standard_kpi2018_bundles(
+            _compute_primary_eval_bundles(
                 pred_labels_dense=pred_label_window,
                 gt_labels_dense=gt_label_window,
                 eval_mask_dense=observed_mask_window,
-                delay_points=DEFAULT_KPI_PA_DELAY_POINTS,
             )
             if eval_status == "evaluated"
             else None
         )
-        primary_bundle = (
-            copy.deepcopy((evaluation or {}).get("bundles", {}).get("canonical_pa"))
-            if isinstance(evaluation, dict)
-            else None
-        )
+        primary_bundle = _extract_primary_bundle(evaluation)
 
         window_result = {
             "kpi_id": kpi_id,
@@ -2779,7 +2812,8 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
                 "eval_mask_1d": observed_mask_window.astype(int).tolist(),
                 "unknown_mask_1d": unknown_mask_window.astype(int).tolist(),
             },
-            "primary_eval_mode": "canonical_pa",
+            "primary_eval_mode": PRIMARY_EVAL_MODE,
+            "primary_metric_name": PRIMARY_EVAL_METRIC_NAME,
             "primary_point_confusion_summary": (
                 copy.deepcopy(primary_bundle.get("point_confusion_summary"))
                 if isinstance(primary_bundle, dict)
@@ -2833,7 +2867,7 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         confusion = mode_bundle.get("point_confusion_summary", {})
         mode_bundle["point_metrics"] = _eval_compute_metrics(confusion) if isinstance(confusion, dict) else {}
 
-    primary_bundle = batch_summary["evaluation_summary"]["bundles"]["canonical_pa"]
+    primary_bundle = batch_summary["evaluation_summary"]["bundles"][PRIMARY_EVAL_MODE]
     batch_summary["primary_point_confusion_summary"] = copy.deepcopy(primary_bundle.get("point_confusion_summary", {}))
     batch_summary["primary_metrics"] = copy.deepcopy(primary_bundle.get("point_metrics", {}))
 
@@ -2872,8 +2906,8 @@ async def _run_single_kpi_csv_experiment(runner: QwenMCPAgentRunner) -> None:
         prefix=f"run_kpi_{kpi_id}_{date_str}",
     )
 
-    print("\nPrimary KPI-2018 Confusion Summary:", batch_summary["primary_point_confusion_summary"])
-    print("Primary KPI-2018 Metrics:", batch_summary["primary_metrics"])
+    print(f"\nPrimary Confusion Summary ({PRIMARY_EVAL_METRIC_NAME}):", batch_summary["primary_point_confusion_summary"])
+    print(f"Primary Metrics ({PRIMARY_EVAL_METRIC_NAME}):", batch_summary["primary_metrics"])
     print(
         "Evaluated Coverage:",
         {

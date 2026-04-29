@@ -31,12 +31,13 @@ The final verdict MUST stay grounded in:
 
 ### Turn 2: First Detector
 - MUST call exactly one detector.
-- MUST start with `detect_prophet`.
+- SHOULD treat `detect_prophet` as the highest-priority first detector when its contextual residual role plausibly fits the window.
+- MAY choose another detector first when the current-window morphology clearly fits that detector better than Prophet.
 - MUST use detector `events` as the first batch of formal anomaly fragments.
 
 ### Turn 3: Complementary Detector
 - MUST call exactly one more detector.
-- MUST choose the detector that best complements `detect_prophet` for this same `120 x 1` window.
+- MUST choose the detector that best complements the first detector already used for this same `120 x 1` window.
 - MUST use detector `events` as the second batch of formal anomaly fragments.
 
 ### Turn 4: Seasonal Reference Review
@@ -51,10 +52,10 @@ The final verdict MUST stay grounded in:
 - MUST use only detector-backed fragments that still survive review scrutiny.
 
 ## 3. Detector Roles
-Use the second detector according to the current window morphology.
+Use detectors according to the current window morphology. Treat Prophet as the highest-priority first-detector option when applicable, then choose a complementary second detector for the same window.
 
 - `detect_prophet`
-  - First detector only.
+  - Highest-priority first detector when applicable; not mandatory if morphology clearly favors another detector.
   - Use for contextual mismatch, expectation breakage, and short residual anomaly fragments.
 
 - `detect_ruptures`
@@ -192,7 +193,7 @@ Meaning:
 - Did you call `extract_features_basic` first?
 - Did you use exactly two detector calls?
 - Did you start from detector `events` rather than non-event diagnostics?
-- Did you use `detect_prophet` first?
+- Did you consider `detect_prophet` as the highest-priority first detector and choose another detector first only when morphology clearly justified it?
 - Did you use `review_seasonal_reference` exactly once?
 - Did you keep review in a suppression-only auxiliary role?
 - Did you convert reused `[start, end)` spans into `[start, end - 1]` closed spans?
