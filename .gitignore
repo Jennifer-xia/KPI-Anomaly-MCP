@@ -1,13 +1,30 @@
 # Python-generated files
 __pycache__/
 *.py[oc]
+.pytest_cache/
+.pytest_tmp/
 build/
 dist/
 wheels/
-*.egg-info
+*.egg-info/
 
-# Virtual environments
-.venv
+# Virtual environments and package caches
+.venv/
+.uv-cache/
 
-#链接通义千问
+# Local environment and secrets
 .env
+.env.*
+!.env.example
+
+# Local IDE settings
+.vscode/
+.idea/
+
+# Generated experiment outputs
+analysis_outputs/
+framework_eval/
+
+# OS files
+.DS_Store
+Thumbs.db
